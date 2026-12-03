@@ -59,8 +59,13 @@ import {
   GUEST_MAX_PHONE_LENGTH,
   GUEST_PHONE_PATTERN,
   handleFirestoreError,
+  isEmbeddedIframe,
+  isInAppBrowser,
+  isMobileDevice,
   OperationType,
+  resolveGoogleRedirectResult,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
 } from './firebase';
 import { LEGACY_BLESSINGS } from './data/legacyBlessings';
@@ -232,6 +237,7 @@ export default function App() {
   const [lilySignal, setLilySignal] = useState<{ side: 'left' | 'right'; key: number } | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [redirectAuthNote, setRedirectAuthNote] = useState<string | null>(null);
   const [sharedWishes, setSharedWishes] = useState<SharedBlessing[]>([]);
   const [blessingsLoaded, setBlessingsLoaded] = useState(false);
   const [guests, setGuests] = useState<GuestRecord[]>([]);
@@ -1119,7 +1125,29 @@ export default function App() {
 
       let currentUser = auth.currentUser;
       if (!currentUser) {
-        currentUser = await signInWithGoogle();
+        try {
+          currentUser = await signInWithGoogle();
+        } catch (err) {
+          const code = (err as { code?: string })?.code ?? '';
+          if (
+            !isEmbeddedIframe() &&
+            isMobileDevice() &&
+            !isInAppBrowser() &&
+            (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+          ) {
+            try {
+              window.sessionStorage.setItem('wedding_auth_redirect_pending', '1');
+              window.sessionStorage.setItem(
+                'wedding_draft_wish_v1',
+                JSON.stringify({ sender: cleanSender, phone: phone ?? '', text })
+              );
+            } catch {
+              // Ignore storage quota/privacy errors
+            }
+            await signInWithGoogleRedirect();
+          }
+          throw err;
+        }
       }
 
       if (!currentUser.emailVerified) {
@@ -1186,10 +1214,33 @@ export default function App() {
     }
   }, []);
 
+  const handleSignInWithRedirect = useCallback(async () => {
+    try {
+      window.sessionStorage.setItem('wedding_auth_redirect_pending', '1');
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+    await signInWithGoogleRedirect();
+  }, []);
+
   const handleSignIn = useCallback(async () => {
-    const signedInUser = await signInWithGoogle();
-    await upsertGuestRecord(signedInUser);
-  }, [upsertGuestRecord]);
+    try {
+      const signedInUser = await signInWithGoogle();
+      await upsertGuestRecord(signedInUser);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (
+        !isEmbeddedIframe() &&
+        isMobileDevice() &&
+        !isInAppBrowser() &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        await handleSignInWithRedirect();
+        return;
+      }
+      throw err;
+    }
+  }, [upsertGuestRecord, handleSignInWithRedirect]);
 
   const handleSignOut = useCallback(async () => {
     await signOutUser();
@@ -1484,6 +1535,75 @@ export default function App() {
     announcementInteractive,
     applyReunionVisuals,
   ]);
+
+  // Complete mobile redirect Google Sign-In on return and jump straight back to Part 2
+  useEffect(() => {
+    let hadPendingRedirect = false;
+    try {
+      hadPendingRedirect = window.sessionStorage.getItem('wedding_auth_redirect_pending') === '1';
+      if (hadPendingRedirect) {
+        window.sessionStorage.removeItem('wedding_auth_redirect_pending');
+      }
+    } catch {
+      hadPendingRedirect = false;
+    }
+
+    if (hadPendingRedirect) {
+      const st = physicsRef.current;
+      st.progress = 1;
+      st.velocity = 0;
+      st.boostEnergy = 0;
+      st.holdBlend = 0;
+      st.runIntensity = 0;
+      st.reunionBlend = 1;
+      st.announcementBlend = 1;
+      st.hasStarted = true;
+      st.reunitedTriggered = true;
+      st.stringLightsShown = true;
+      st.announcementSlotShown = true;
+      st.lanternsStageShown = true;
+      st.part1Unmounted = true;
+      st.announcementInteractiveShown = true;
+
+      setIsReuniting(true);
+      setProgress(1);
+      setShowStringLights(true);
+      setShowAnnouncementSlot(true);
+      setShowLanternsStage(true);
+      setPart1SkyMounted(false);
+      setAnnouncementInteractive(true);
+      applyReunionVisuals(1, 1, 1);
+    }
+
+    let cancelled = false;
+    void resolveGoogleRedirectResult()
+      .then(async (redirectUser) => {
+        if (cancelled) return;
+        const resolvedUser = redirectUser ?? (hadPendingRedirect ? auth.currentUser : null);
+        if (resolvedUser) {
+          setRedirectAuthNote(null);
+          await upsertGuestRecord(resolvedUser);
+        } else if (hadPendingRedirect) {
+          setRedirectAuthNote(
+            'Mobile browser privacy settings prevented automatic redirect sign-in. Please allow popups in your browser settings and tap Sign in again.'
+          );
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Redirect sign-in error:', err);
+        const msg = err instanceof Error ? err.message : '';
+        if (hadPendingRedirect) {
+          setRedirectAuthNote(
+            msg || 'Could not complete Google redirect sign-in on this browser. Please try popup sign-in or Chrome.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyReunionVisuals, upsertGuestRecord]);
 
   // Unified 60fps requestAnimationFrame physics + lerp loop
   useEffect(() => {
@@ -2447,8 +2567,8 @@ export default function App() {
           onPointerUp={handlePressEnd}
           onPointerCancel={handlePressEnd}
           style={{ touchAction: !isReuniting ? 'manipulation' : 'auto' }}
-          className={`relative mt-1 sm:mt-2 flex w-full flex-col items-center justify-center select-none ${
-            !isReuniting ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+          className={`relative mt-1 sm:mt-2 flex w-full flex-col items-center justify-center ${
+            !isReuniting ? 'pointer-events-auto cursor-pointer select-none' : 'pointer-events-none select-auto'
           }`}
         >
           {/* Part 1 Header Title & Subtitle in upper sky above bridge & couple (pure GPU opacity/transform fade-out, unmounts once faded) */}
@@ -3021,7 +3141,9 @@ export default function App() {
                   onDeleteGuest={handleDeleteGuest}
                   onImportLegacyBlessings={handleImportLegacyBlessings}
                   onSignIn={handleSignIn}
+                  onSignInRedirect={handleSignInWithRedirect}
                   onSignOut={handleSignOut}
+                  redirectAuthNote={redirectAuthNote}
                 />
               </div>
             )}

@@ -20,6 +20,9 @@ import {
   BLESSING_MAX_TEXT_LENGTH,
   GUEST_MAX_PHONE_LENGTH,
   GUEST_PHONE_PATTERN,
+  isEmbeddedIframe,
+  isInAppBrowser,
+  isMobileDevice,
 } from '../firebase';
 import { LEGACY_BLESSINGS } from '../data/legacyBlessings';
 
@@ -52,7 +55,9 @@ interface ShowerOfBlessingsProps {
   onDeleteGuest: (guestId: string) => Promise<void>;
   onImportLegacyBlessings: () => Promise<void>;
   onSignIn: () => Promise<void>;
+  onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  redirectAuthNote?: string | null;
 }
 
 const PRESET_WISHES = [
@@ -74,7 +79,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   onDeleteGuest,
   onImportLegacyBlessings,
   onSignIn,
+  onSignInRedirect,
   onSignOut,
+  redirectAuthNote,
 }) => {
   const [senderName, setSenderName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -87,6 +94,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [showNewTabHint, setShowNewTabHint] = useState(false);
+  const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [nameRequiredError, setNameRequiredError] = useState(false);
 
   const isAdmin = Boolean(
@@ -98,6 +106,76 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
   const prefilledUidRef = React.useRef<string | null>(null);
   const nameInputRef = React.useRef<HTMLInputElement>(null);
+  const inIframe = isEmbeddedIframe();
+  const isMobile = isMobileDevice();
+  const inAppWebView = isInAppBrowser();
+
+  // Restore draft wish if returning from a mobile redirect sign-in
+  useEffect(() => {
+    try {
+      const raw = window.sessionStorage.getItem('wedding_draft_wish_v1');
+      if (!raw) return;
+      window.sessionStorage.removeItem('wedding_draft_wish_v1');
+      const parsed = JSON.parse(raw) as { sender?: string; phone?: string; text?: string };
+      if (parsed.sender) setSenderName(parsed.sender.slice(0, BLESSING_MAX_SENDER_LENGTH));
+      if (parsed.phone) setPhoneNumber(parsed.phone.slice(0, GUEST_MAX_PHONE_LENGTH));
+      if (parsed.text) setWishText(parsed.text.slice(0, BLESSING_MAX_TEXT_LENGTH));
+    } catch {
+      // Ignore invalid or blocked sessionStorage
+    }
+  }, []);
+
+  useEffect(() => {
+    if (redirectAuthNote && !user) {
+      setStatusNote(redirectAuthNote);
+      setShowRedirectOption(!inIframe && isMobile);
+    }
+  }, [redirectAuthNote, user, inIframe, isMobile]);
+
+  // Recover gracefully if a mobile browser drops window.opener and hangs signInWithPopup
+  useEffect(() => {
+    const authAttemptActive = signingIn || (submitting && !user);
+    if (!authAttemptActive || user) return;
+
+    let recoveryTimer: number | null = null;
+    const armRecovery = (delayMs: number) => {
+      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
+      recoveryTimer = window.setTimeout(() => {
+        setSigningIn(false);
+        setSubmitting(false);
+        if (inAppWebView) {
+          setStatusNote(
+            'In-app browsers often block Google sign-in. Tap the menu (••• / Share) and choose "Open in Safari" or "Open in Chrome".'
+          );
+          setShowRedirectOption(false);
+          setShowNewTabHint(false);
+        } else {
+          setStatusNote(
+            !inIframe && isMobile
+              ? 'Google sign-in popup did not return to this tab. Tap "Use redirect sign-in" below to sign in directly.'
+              : 'Google sign-in did not complete. Please allow popups or open the invitation in a new tab.'
+          );
+          setShowRedirectOption(!inIframe && isMobile);
+          setShowNewTabHint(inIframe);
+        }
+      }, delayMs);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        armRecovery(2200);
+      }
+    };
+
+    armRecovery(45000);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onVisibility);
+    return () => {
+      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onVisibility);
+    };
+  }, [signingIn, submitting, user, inIframe, isMobile, inAppWebView]);
 
   // Pre-fill name & optional phone from saved guest document once per signed-in user (never pre-fill from raw email prefix)
   useEffect(() => {
@@ -106,6 +184,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       setPhoneNumber('');
       return;
     }
+    setSigningIn(false);
+    setShowRedirectOption(false);
+    setShowNewTabHint(false);
     if (currentGuestProfile && prefilledUidRef.current !== user.uid) {
       prefilledUidRef.current = user.uid;
       const emailPrefix = user.email?.split('@')[0] ?? '';
@@ -117,14 +198,6 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     }
   }, [currentGuestProfile, user]);
 
-  const isInsideIframe = (() => {
-    try {
-      return typeof window !== 'undefined' && window.self !== window.top;
-    } catch {
-      return true;
-    }
-  })();
-
   const handleAuthOrSendError = (err: unknown, context: 'signin' | 'wish') => {
     console.error(`Blessing ${context} error:`, err);
     const code = (err as { code?: string })?.code ?? '';
@@ -134,25 +207,51 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       setNameRequiredError(true);
       setStatusNote('Please enter your name before sending a blessing.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       nameInputRef.current?.focus();
+      return;
+    }
+    if (
+      code === 'auth/in-app-browser' ||
+      (inAppWebView &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/popup-closed-by-user' ||
+          code === 'auth/cancelled-popup-request' ||
+          code === 'auth/web-storage-unsupported' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/internal-error'))
+    ) {
+      setStatusNote(
+        'In-app browsers (like WhatsApp, Messenger, or Instagram) block Google sign-in. Please tap the menu (••• / Share) and choose "Open in Safari" or "Open in Chrome".'
+      );
+      setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       setStatusNote(
-        context === 'signin'
-          ? 'Sign-in was cancelled. Click the button again whenever you are ready.'
-          : 'Sign-in was cancelled. Sign in with Google anytime to share your blessing.'
+        inIframe && isMobile
+          ? 'Google sign-in cannot open inside this embedded mobile view. Tap "Open invitation in a new tab" below to sign in.'
+          : !inIframe && isMobile
+            ? 'Sign-in popup closed. Try again or tap "Use redirect sign-in" below.'
+            : context === 'signin'
+              ? 'Sign-in was cancelled. Click the button again whenever you are ready.'
+              : 'Sign-in was cancelled. Sign in with Google anytime to share your blessing.'
       );
-      setShowNewTabHint(false);
+      setShowNewTabHint(inIframe);
+      setShowRedirectOption(!inIframe && isMobile);
       return;
     }
     if (code === 'auth/popup-blocked') {
       setStatusNote(
-        isInsideIframe
-          ? 'Your browser blocked the Google sign-in popup inside this preview. Please allow popups or open the invitation in a new tab.'
-          : 'Please allow popups in your browser to sign in with Google.'
+        inIframe
+          ? 'Your browser blocked the Google sign-in popup inside this preview. Tap "Open invitation in a new tab" below to sign in.'
+          : isMobile
+            ? 'Your mobile browser blocked popups. Tap "Use redirect sign-in" below or allow popups in browser settings.'
+            : 'Please allow popups in your browser to sign in with Google.'
       );
-      setShowNewTabHint(isInsideIframe);
+      setShowNewTabHint(inIframe);
+      setShowRedirectOption(!inIframe && isMobile);
       return;
     }
     if (code === 'auth/unauthorized-domain') {
@@ -161,35 +260,43 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         `Google sign-in is not authorized on ${host}. Please add this domain in Firebase Authentication settings or open the hosted invitation link.`
       );
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
     if (code === 'auth/operation-not-allowed') {
       setStatusNote('Google sign-in is not enabled on this Firebase project.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
     if (code === 'auth/web-storage-unsupported' || code === 'auth/internal-error') {
       setStatusNote(
-        isInsideIframe
+        inIframe
           ? 'Browser privacy settings blocked sign-in inside the embedded preview. Try opening the invitation in a new tab.'
-          : 'Browser storage is restricted, which prevented Google sign-in. Please enable cookies/storage and try again.'
+          : isMobile
+            ? 'Mobile browser storage or popup settings interrupted sign-in. Try "Use redirect sign-in" below or open in Chrome/Safari.'
+            : 'Browser storage is restricted, which prevented Google sign-in. Please enable cookies/storage and try again.'
       );
-      setShowNewTabHint(isInsideIframe);
+      setShowNewTabHint(inIframe);
+      setShowRedirectOption(!inIframe && isMobile);
       return;
     }
     if (code === 'auth/network-request-failed') {
       setStatusNote('Network error while connecting to Google sign-in. Please check your connection and try again.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
     if (code === 'auth/email-unverified') {
       setStatusNote('Please verify your Google account email before posting a blessing.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
     if (msg.includes('Quota exceeded')) {
       setStatusNote('Daily database quota reached. Please try again tomorrow.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
 
@@ -198,7 +305,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         ? `Unable to sign in right now: ${msg}`
         : 'Unable to complete Google sign-in right now. Please allow popups or try opening the invitation in a new tab.'
     );
-    setShowNewTabHint(isInsideIframe);
+    setShowNewTabHint(inIframe);
+    setShowRedirectOption(!inIframe && isMobile);
   };
 
   const submitWish = async (rawText: string, clearInput = false) => {
@@ -209,6 +317,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       setNameRequiredError(true);
       setStatusNote('Please enter your name before sending a blessing.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       nameInputRef.current?.focus();
       return;
     }
@@ -221,6 +330,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     if (cleanPhone && !GUEST_PHONE_PATTERN.test(cleanPhone)) {
       setStatusNote('Phone number can only include numbers, +, -, (), spaces, and dots.');
       setShowNewTabHint(false);
+      setShowRedirectOption(false);
       return;
     }
 
@@ -228,6 +338,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     setSubmitting(true);
     setStatusNote(null);
     setShowNewTabHint(false);
+    setShowRedirectOption(false);
 
     try {
       await onSendWish(cleanText, cleanSender, cleanPhone);
@@ -250,6 +361,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     if (signingIn || submitting) return;
     setStatusNote(null);
     setShowNewTabHint(false);
+    setShowRedirectOption(false);
     setSigningIn(true);
     try {
       await onSignIn();
@@ -257,6 +369,30 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       handleAuthOrSendError(err, 'signin');
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignInClick = async () => {
+    if (signingIn || submitting) return;
+    setStatusNote(null);
+    setSigningIn(true);
+    try {
+      try {
+        window.sessionStorage.setItem(
+          'wedding_draft_wish_v1',
+          JSON.stringify({
+            sender: senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH),
+            phone: phoneNumber.trim().slice(0, GUEST_MAX_PHONE_LENGTH),
+            text: wishText.slice(0, BLESSING_MAX_TEXT_LENGTH),
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      await onSignInRedirect();
+    } catch (err) {
+      setSigningIn(false);
+      handleAuthOrSendError(err, 'signin');
     }
   };
 
@@ -331,11 +467,16 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
               disabled={signingIn || submitting}
               tabIndex={isInteractive ? 0 : -1}
               onClick={() => void handleSignInClick()}
-              className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-3.5 py-1.5 text-xs font-medium text-[#6B3B45] shadow-2xs transition-colors hover:bg-[#FAF0E6] hover:text-[#7A1C38] disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+              className="inline-flex min-h-[44px] touch-manipulation cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-4 py-2 text-xs font-medium text-[#6B3B45] shadow-2xs transition-colors hover:bg-[#FAF0E6] hover:text-[#7A1C38] disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
             >
               <LogIn className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
               <span>{signingIn ? 'Signing in...' : 'Sign in with Google to send a blessing'}</span>
             </button>
+          )}
+          {!user && inAppWebView && (
+            <p className="w-full text-[11px] text-[#8C646B]">
+              Opened inside an in-app browser? Use the menu (••• / Share) to open in Safari or Chrome for Google sign-in.
+            </p>
           )}
         </div>
       )}
@@ -384,7 +525,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             maxLength={BLESSING_MAX_SENDER_LENGTH}
             placeholder="Your name *"
             aria-label="Your name (required)"
-            className={`min-h-[44px] flex-1 rounded-xl border px-3.5 py-2 text-xs sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] transition-colors focus:outline-none ${
+            className={`min-h-[44px] flex-1 rounded-xl border px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] transition-colors focus:outline-none ${
               nameRequiredError
                 ? 'border-[#B92D49] bg-[#FFF5F7] ring-2 ring-[#B92D49]/20 focus:border-[#8B1E3F]'
                 : 'border-[#D8B48A]/60 bg-white/90 focus:border-[#8B1E3F]'
@@ -398,7 +539,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             maxLength={GUEST_MAX_PHONE_LENGTH}
             placeholder="Phone number (optional)"
             aria-label="Phone number (optional)"
-            className="min-h-[44px] flex-1 rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2 text-xs sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
+            className="min-h-[44px] flex-1 rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
           />
         </div>
 
@@ -417,7 +558,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             maxLength={BLESSING_MAX_TEXT_LENGTH}
             placeholder="Write a warm wish..."
             aria-label="Write a warm wish for Rafid and Dilruba"
-            className="min-h-[52px] flex-1 resize-none rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2.5 text-xs sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
+            className="min-h-[52px] flex-1 resize-none rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2.5 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
           />
           <button
             type="submit"
@@ -432,22 +573,36 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       </form>
 
       {statusNote && (
-        <div className="mt-2.5 flex flex-col items-center gap-1.5" role="status">
+        <div className="mt-2.5 flex flex-col items-center gap-2" role="status">
           <p className="text-xs font-medium text-[#9B2C4B]">
             {statusNote}
           </p>
-          {showNewTabHint && typeof window !== 'undefined' && (
-            <a
-              href={window.location.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              tabIndex={isInteractive ? 0 : -1}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-3.5 py-1.5 text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
-            >
-              <span>Open invitation in a new tab</span>
-              <ExternalLink className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
-            </a>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {showRedirectOption && !inIframe && (
+              <button
+                type="button"
+                disabled={signingIn || submitting}
+                tabIndex={isInteractive ? 0 : -1}
+                onClick={() => void handleRedirectSignInClick()}
+                className="inline-flex min-h-[40px] touch-manipulation cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-4 py-1.5 text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+              >
+                <LogIn className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                <span>Use redirect sign-in instead</span>
+              </button>
+            )}
+            {showNewTabHint && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                tabIndex={isInteractive ? 0 : -1}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-4 py-1.5 text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+              >
+                <span>Open invitation in a new tab</span>
+                <ExternalLink className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
+              </a>
+            )}
+          </div>
         </div>
       )}
 

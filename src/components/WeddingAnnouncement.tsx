@@ -24,7 +24,9 @@ interface WeddingAnnouncementProps {
   onDeleteGuest: (guestId: string) => Promise<void>;
   onImportLegacyBlessings: () => Promise<void>;
   onSignIn: () => Promise<void>;
+  onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  redirectAuthNote?: string | null;
 }
 
 export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.memo(({
@@ -40,7 +42,9 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   onDeleteGuest,
   onImportLegacyBlessings,
   onSignIn,
+  onSignInRedirect,
   onSignOut,
+  redirectAuthNote,
 }) => {
   return (
     <section
@@ -53,7 +57,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
     >
       <div
         data-lantern-avoid="true"
-        className="relative mx-auto overflow-hidden rounded-[28px] border border-[#D8B48A]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F0] to-[#FBF1E8] p-6 sm:p-10 text-center shadow-[0_24px_60px_-16px_rgba(122,28,56,0.16)]"
+        className="relative mx-auto overflow-hidden rounded-[28px] border border-[#D8B48A]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F0] to-[#FBF1E8] p-6 sm:p-10 text-center shadow-[0_24px_60px_-16px_rgba(122,28,56,0.16)] select-text"
       >
         {/* Inner delicate champagne frame */}
         <div
@@ -168,7 +172,9 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           onDeleteGuest={onDeleteGuest}
           onImportLegacyBlessings={onImportLegacyBlessings}
           onSignIn={onSignIn}
+          onSignInRedirect={onSignInRedirect}
           onSignOut={onSignOut}
+          redirectAuthNote={redirectAuthNote}
         />
 
         {/* Functional Action: Replay */}

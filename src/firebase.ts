@@ -2,7 +2,9 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -25,10 +27,51 @@ export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobi/i.test(ua)) {
+    return true;
+  }
+  return /Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+}
+
+export function isInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|FB_IAB|FBIOS|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat|LinkedInApp|Twitter|BytedanceWebview|musical_ly|TikTok|; wv\)/i.test(
+    ua
+  );
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const credential = await signInWithPopup(auth, googleProvider);
   await credential.user.getIdToken();
   return credential.user;
+}
+
+export async function signInWithGoogleRedirect(): Promise<never> {
+  await signInWithRedirect(auth, googleProvider);
+  // Navigation replaces the page; return a never-resolving promise until redirect completes
+  return new Promise<never>(() => {});
+}
+
+export async function resolveGoogleRedirectResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  if (result?.user) {
+    await result.user.getIdToken();
+    return result.user;
+  }
+  await auth.authStateReady();
+  return null;
 }
 
 export async function signOutUser(): Promise<void> {
