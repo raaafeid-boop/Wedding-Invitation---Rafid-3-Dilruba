@@ -27,6 +27,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function signInWithGoogle(): Promise<User> {
   const credential = await signInWithPopup(auth, googleProvider);
+  await credential.user.getIdToken();
   return credential.user;
 }
 

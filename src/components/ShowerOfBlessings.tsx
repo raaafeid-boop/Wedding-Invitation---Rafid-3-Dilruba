@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
   LogIn,
   LogOut,
   Mail,
@@ -79,11 +80,13 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [phoneNumber, setPhoneNumber] = useState('');
   const [wishText, setWishText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [importingLegacy, setImportingLegacy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [showNewTabHint, setShowNewTabHint] = useState(false);
   const [nameRequiredError, setNameRequiredError] = useState(false);
 
   const isAdmin = Boolean(
@@ -114,13 +117,98 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     }
   }, [currentGuestProfile, user]);
 
+  const isInsideIframe = (() => {
+    try {
+      return typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  const handleAuthOrSendError = (err: unknown, context: 'signin' | 'wish') => {
+    console.error(`Blessing ${context} error:`, err);
+    const code = (err as { code?: string })?.code ?? '';
+    const msg = err instanceof Error ? err.message : '';
+
+    if (code === 'auth/missing-sender') {
+      setNameRequiredError(true);
+      setStatusNote('Please enter your name before sending a blessing.');
+      setShowNewTabHint(false);
+      nameInputRef.current?.focus();
+      return;
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      setStatusNote(
+        context === 'signin'
+          ? 'Sign-in was cancelled. Click the button again whenever you are ready.'
+          : 'Sign-in was cancelled. Sign in with Google anytime to share your blessing.'
+      );
+      setShowNewTabHint(false);
+      return;
+    }
+    if (code === 'auth/popup-blocked') {
+      setStatusNote(
+        isInsideIframe
+          ? 'Your browser blocked the Google sign-in popup inside this preview. Please allow popups or open the invitation in a new tab.'
+          : 'Please allow popups in your browser to sign in with Google.'
+      );
+      setShowNewTabHint(isInsideIframe);
+      return;
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      setStatusNote(
+        `Google sign-in is not authorized on ${host}. Please add this domain in Firebase Authentication settings or open the hosted invitation link.`
+      );
+      setShowNewTabHint(false);
+      return;
+    }
+    if (code === 'auth/operation-not-allowed') {
+      setStatusNote('Google sign-in is not enabled on this Firebase project.');
+      setShowNewTabHint(false);
+      return;
+    }
+    if (code === 'auth/web-storage-unsupported' || code === 'auth/internal-error') {
+      setStatusNote(
+        isInsideIframe
+          ? 'Browser privacy settings blocked sign-in inside the embedded preview. Try opening the invitation in a new tab.'
+          : 'Browser storage is restricted, which prevented Google sign-in. Please enable cookies/storage and try again.'
+      );
+      setShowNewTabHint(isInsideIframe);
+      return;
+    }
+    if (code === 'auth/network-request-failed') {
+      setStatusNote('Network error while connecting to Google sign-in. Please check your connection and try again.');
+      setShowNewTabHint(false);
+      return;
+    }
+    if (code === 'auth/email-unverified') {
+      setStatusNote('Please verify your Google account email before posting a blessing.');
+      setShowNewTabHint(false);
+      return;
+    }
+    if (msg.includes('Quota exceeded')) {
+      setStatusNote('Daily database quota reached. Please try again tomorrow.');
+      setShowNewTabHint(false);
+      return;
+    }
+
+    setStatusNote(
+      msg && !msg.startsWith('{')
+        ? `Unable to sign in right now: ${msg}`
+        : 'Unable to complete Google sign-in right now. Please allow popups or try opening the invitation in a new tab.'
+    );
+    setShowNewTabHint(isInsideIframe);
+  };
+
   const submitWish = async (rawText: string, clearInput = false) => {
-    if (submitting) return;
+    if (submitting || signingIn) return;
 
     const cleanSender = senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
     if (!cleanSender) {
       setNameRequiredError(true);
       setStatusNote('Please enter your name before sending a blessing.');
+      setShowNewTabHint(false);
       nameInputRef.current?.focus();
       return;
     }
@@ -132,12 +220,14 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
     if (cleanPhone && !GUEST_PHONE_PATTERN.test(cleanPhone)) {
       setStatusNote('Phone number can only include numbers, +, -, (), spaces, and dots.');
+      setShowNewTabHint(false);
       return;
     }
 
     setNameRequiredError(false);
     setSubmitting(true);
     setStatusNote(null);
+    setShowNewTabHint(false);
 
     try {
       await onSendWish(cleanText, cleanSender, cleanPhone);
@@ -145,23 +235,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         setWishText('');
       }
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      const msg = err instanceof Error ? err.message : '';
-      if (code === 'auth/missing-sender') {
-        setNameRequiredError(true);
-        setStatusNote('Please enter your name before sending a blessing.');
-        nameInputRef.current?.focus();
-      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setStatusNote('Sign-in was cancelled. Sign in with Google anytime to share your blessing.');
-      } else if (code === 'auth/popup-blocked') {
-        setStatusNote('Please allow popups for Google sign-in, then try sending your wish again.');
-      } else if (code === 'auth/email-unverified') {
-        setStatusNote('Please verify your Google account email before posting a blessing.');
-      } else if (msg.includes('Quota exceeded')) {
-        setStatusNote('Daily database quota reached. Please try again tomorrow.');
-      } else {
-        throw err;
-      }
+      handleAuthOrSendError(err, 'wish');
     } finally {
       setSubmitting(false);
     }
@@ -173,18 +247,16 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   };
 
   const handleSignInClick = async () => {
+    if (signingIn || submitting) return;
     setStatusNote(null);
+    setShowNewTabHint(false);
+    setSigningIn(true);
     try {
       await onSignIn();
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setStatusNote('Sign-in was cancelled. Sign in anytime to post your wish.');
-      } else if (code === 'auth/popup-blocked') {
-        setStatusNote('Please allow popups in your browser to sign in with Google.');
-      } else {
-        throw err;
-      }
+      handleAuthOrSendError(err, 'signin');
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -256,12 +328,13 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
           ) : (
             <button
               type="button"
+              disabled={signingIn || submitting}
               tabIndex={isInteractive ? 0 : -1}
               onClick={() => void handleSignInClick()}
-              className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-3.5 py-1.5 text-xs font-medium text-[#6B3B45] shadow-2xs transition-colors hover:bg-[#FAF0E6] hover:text-[#7A1C38] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+              className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-3.5 py-1.5 text-xs font-medium text-[#6B3B45] shadow-2xs transition-colors hover:bg-[#FAF0E6] hover:text-[#7A1C38] disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
             >
               <LogIn className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-              <span>Sign in with Google to send a blessing</span>
+              <span>{signingIn ? 'Signing in...' : 'Sign in with Google to send a blessing'}</span>
             </button>
           )}
         </div>
@@ -359,9 +432,23 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       </form>
 
       {statusNote && (
-        <p className="mt-2.5 text-xs font-medium text-[#9B2C4B]" role="status">
-          {statusNote}
-        </p>
+        <div className="mt-2.5 flex flex-col items-center gap-1.5" role="status">
+          <p className="text-xs font-medium text-[#9B2C4B]">
+            {statusNote}
+          </p>
+          {showNewTabHint && typeof window !== 'undefined' && (
+            <a
+              href={window.location.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              tabIndex={isInteractive ? 0 : -1}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white px-3.5 py-1.5 text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+            >
+              <span>Open invitation in a new tab</span>
+              <ExternalLink className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
+            </a>
+          )}
+        </div>
       )}
 
       {/* Admin-Only Management Panel (Guests never see any list box) */}
