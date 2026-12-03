@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "Blessing": {
+      "title": "Blessing",
+      "description": "A wedding blessing wish and floating lantern sent by a guest for Rafid and Dilruba.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Wedding blessing message displayed on the lantern (summarized with See more above 18 words).",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "sender": {
+          "type": "string",
+          "description": "Mandatory guest display name shown beneath the blessing.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "colorIndex": {
+          "type": "integer",
+          "description": "Color palette index (0-5) for the floating papercraft sky lantern."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the guest who submitted the blessing.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the blessing was created."
+        }
+      },
+      "required": ["text", "sender", "colorIndex", "authorId", "createdAt"]
+    },
+    "Guest": {
+      "title": "Guest",
+      "description": "Authenticated wedding guest record storing verified email, name, and optional phone number.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the guest.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Guest display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "description": "Optional guest phone number.",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[0-9+\\-()\\s.]{1,24}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the guest record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the guest record was last updated."
+        }
+      },
+      "required": ["uid", "name", "email", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/blessings/{blessingId}": {
+      "schema": {
+        "$ref": "#/entities/Blessing"
+      },
+      "description": "Publicly readable collection of wedding blessings and floating sky lanterns for Rafid and Dilruba (zero PII)."
+    },
+    "/guests/{guestId}": {
+      "schema": {
+        "$ref": "#/entities/Guest"
+      },
+      "description": "PII-isolated guest directory documenting each guest's verified email, name, and optional phone number."
+    }
+  }
+}

@@ -1,0 +1,117 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'raaafeid@gmail.com';
+    }
+
+    function isValidBlessing(data) {
+      return data.keys().hasAll(['text', 'sender', 'colorIndex', 'authorId', 'createdAt'])
+        && data.keys().hasOnly(['text', 'sender', 'colorIndex', 'authorId', 'createdAt'])
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 500
+        && data.sender is string
+        && data.sender.size() >= 1
+        && data.sender.size() <= 24
+        && data.colorIndex is int
+        && data.colorIndex >= 0
+        && data.colorIndex <= 5
+        && data.authorId is string
+        && isValidId(data.authorId)
+        && data.authorId == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidGuest(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 120
+        && data.email == request.auth.token.email
+        && (!('phone' in data) || (
+          data.phone is string
+          && data.phone.size() >= 1
+          && data.phone.size() <= 24
+          && data.phone.matches('^[0-9+\\-()\\s.]{1,24}$')
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /blessings/{blessingId} {
+      // Public wedding blessings guestbook (no PII: only wish text, display name, colorIndex, authorId, timestamp)
+      allow get: if isValidId(blessingId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(blessingId)
+        && isValidBlessing(incoming());
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(blessingId);
+    }
+
+    match /guests/{guestId} {
+      // PII-isolated guest directory (email, name, optional phone): readable only by record owner or verified admin
+      allow get: if isValidId(guestId) && (isOwner(guestId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(guestId)
+        && guestId == request.auth.uid
+        && isValidGuest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(guestId)
+        && guestId == request.auth.uid
+        && isValidGuest(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(guestId);
+    }
+  }
+}
