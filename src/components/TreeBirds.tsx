@@ -203,6 +203,8 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    let vw = Math.max(320, window.innerWidth);
+    let vh = Math.max(320, window.innerHeight);
     let rafId = 0;
     let lastIdleUpdate = 0;
 
@@ -216,7 +218,7 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
         treesRef.current.left.phase === 'perched' &&
         treesRef.current.right.phase === 'perched';
 
-      if (bothPerched && lastIdleUpdate !== 0 && now - lastIdleUpdate < 60) {
+      if (bothPerched && lastIdleUpdate !== 0 && now - lastIdleUpdate < 66) {
         rafId = requestAnimationFrame(updatePositions);
         return;
       }
@@ -224,8 +226,6 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
         lastIdleUpdate = now;
       }
 
-      const vw = Math.max(320, window.innerWidth);
-      const vh = Math.max(320, window.innerHeight);
       const tSec = now * 0.001;
 
       (['left', 'right'] as TreeSide[]).forEach((side) => {
@@ -358,9 +358,11 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
     };
 
     const onResize = () => {
+      vw = Math.max(320, window.innerWidth);
+      vh = Math.max(320, window.innerHeight);
       lastIdleUpdate = 0;
     };
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', onResize, { passive: true });
 
     rafId = requestAnimationFrame(updatePositions);
     return () => {
@@ -390,7 +392,7 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
   if (!active) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-[21] overflow-hidden select-none">
+    <div style={{ contain: 'layout style' }} className="pointer-events-none fixed inset-0 z-[21] overflow-hidden select-none">
       {/* Rendered Perched & Flying Tree Birds */}
       {(['left', 'right'] as TreeSide[]).map((side) => {
         const st = trees[side];
@@ -409,11 +411,11 @@ export const TreeBirds: React.FC<TreeBirdsProps> = React.memo(({
               }}
               aria-hidden="true"
               style={{ left: 0, top: 0 }}
-              className="pointer-events-none absolute h-[clamp(26px,3.2vh,54px)] w-[clamp(34px,4.2vh,70px)] will-change-transform"
+              className="pointer-events-none absolute h-[clamp(26px,3.2dvh,54px)] w-[clamp(34px,4.2dvh,70px)] will-change-transform"
             >
               <svg
                 viewBox="0 0 36 28"
-                className="h-full w-full overflow-visible drop-shadow-[0_2px_3px_rgba(64,34,38,0.22)]"
+                className="h-full w-full overflow-visible"
                 fill="none"
               >
                 {/* Delicate branch claws (visible when perched) */}

@@ -1,5 +1,11 @@
 import React, { useEffect, useRef } from 'react';
-import { getOptimalCanvasDpr, isConstrainedViewportOrDevice } from '../utils/performance';
+import {
+  createRadialGlowSprite,
+  getQualityTier,
+  recordFrameTiming,
+  syncCanvasSize,
+  type SpriteBitmap,
+} from '../utils/performance';
 
 interface NightStarfieldProps {
   active: boolean;
@@ -12,7 +18,7 @@ interface StarSpec {
   baseAlpha: number;
   phase: number;
   speed: number;
-  color: string;
+  colorIdx: number;
   sparkle: boolean;
 }
 
@@ -24,16 +30,28 @@ interface ShootingStar {
   life: number;
   maxLife: number;
   tailLen: number;
-  tint: string;
+  colorIdx: number;
 }
 
 const STAR_COLORS = ['#FFF9E6', '#F8FAFF', '#FFE9EE', '#FFEAB8'];
+
+let starGlowCache: SpriteBitmap[] | null = null;
+function getStarGlowSprites(): SpriteBitmap[] {
+  if (starGlowCache) return starGlowCache;
+  starGlowCache = STAR_COLORS.map((hex) =>
+    createRadialGlowSprite(6, [
+      [0, hex],
+      [0.35, hex],
+      [1, 'rgba(255,255,255,0)'],
+    ])
+  );
+  return starGlowCache;
+}
 
 const CONSTELLATIONS: Array<{
   stars: Array<[number, number]>;
   edges: Array<[number, number]>;
 }> = [
-  // Upper-left delicate romantic heart constellation
   {
     stars: [
       [150, 96],
@@ -56,7 +74,6 @@ const CONSTELLATIONS: Array<{
       [7, 0],
     ],
   },
-  // Upper-right celestial crown / lyre constellation
   {
     stars: [
       [1210, 78],
@@ -75,7 +92,6 @@ const CONSTELLATIONS: Array<{
       [2, 5],
     ],
   },
-  // High center-left sweeping dipper arc
   {
     stars: [
       [410, 56],
@@ -91,7 +107,6 @@ const CONSTELLATIONS: Array<{
       [3, 4],
     ],
   },
-  // High center-right quiet diamond cluster
   {
     stars: [
       [882, 54],
@@ -108,6 +123,14 @@ const CONSTELLATIONS: Array<{
   },
 ];
 
+function swapRemove<T>(arr: T[], idx: number): void {
+  const last = arr.length - 1;
+  if (idx !== last) {
+    arr[idx] = arr[last];
+  }
+  arr.pop();
+}
+
 export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ active }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
@@ -116,39 +139,38 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
+    const starSprites = getStarGlowSprites();
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     let vw = window.innerWidth;
     let vh = window.innerHeight;
-    let dpr = getOptimalCanvasDpr(vw);
+    let dpr = 1;
 
     const resize = () => {
       vw = window.innerWidth;
       vh = window.innerHeight;
-      dpr = getOptimalCanvasDpr(vw);
-      canvas.width = Math.floor(vw * dpr);
-      canvas.height = Math.floor(vh * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      dpr = syncCanvasSize(canvas, ctx, vw, vh);
     };
     resize();
 
-    const starCount = isConstrainedViewportOrDevice(vw) ? 50 : 74;
+    const tier = getQualityTier(vw);
+    const starCount = tier === 'lite' ? 42 : tier === 'balanced' ? 58 : 74;
     const stars: StarSpec[] = Array.from({ length: starCount }, (_, idx) => {
       const seed1 = ((idx * 173 + 29) % 1000) / 1000;
       const seed2 = ((idx * 311 + 57) % 1000) / 1000;
       return {
         xFrac: 0.03 + seed1 * 0.94,
         yFrac: 0.03 + Math.pow(seed2, 1.35) * 0.62,
-        r: 0.75 + (idx % 4) * 0.42,
-        baseAlpha: 0.35 + (idx % 5) * 0.12,
+        r: 0.8 + (idx % 4) * 0.42,
+        baseAlpha: 0.36 + (idx % 5) * 0.12,
         phase: idx * 0.93,
         speed: 1.1 + (idx % 5) * 0.38,
-        color: STAR_COLORS[idx % STAR_COLORS.length],
+        colorIdx: idx % STAR_COLORS.length,
         sparkle: idx % 7 === 0,
       };
     });
@@ -158,10 +180,14 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
 
     const drawStaticOrFrame = (now: number, dt: number) => {
       const timeSec = now * 0.001;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, vw, vh);
 
-      // 1. Twinkling upper-sky starfield
-      for (const s of stars) {
+      // 1. Twinkling upper-sky starfield (zero save()/restore())
+      ctx.lineWidth = 0.75;
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
         const twinkle = reducedMotion
           ? 0.85
           : 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(timeSec * s.speed + s.phase));
@@ -169,17 +195,14 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
         const sx = s.xFrac * vw;
         const sy = s.yFrac * vh;
 
-        ctx.save();
+        const sprite = starSprites[s.colorIdx];
+        const d = s.r * 3.4;
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = s.color;
-        ctx.beginPath();
-        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.drawImage(sprite.canvas, sx - d * 0.5, sy - d * 0.5, d, d);
 
-        if (s.sparkle && alpha > 0.45) {
+        if (s.sparkle && alpha > 0.48) {
           const arm = s.r * 3.8 * twinkle;
-          ctx.strokeStyle = s.color;
-          ctx.lineWidth = 0.75;
+          ctx.strokeStyle = STAR_COLORS[s.colorIdx];
           ctx.beginPath();
           ctx.moveTo(sx - arm, sy);
           ctx.lineTo(sx + arm, sy);
@@ -187,7 +210,6 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
           ctx.lineTo(sx, sy + arm);
           ctx.stroke();
         }
-        ctx.restore();
       }
 
       // 2. Slow romantic shooting stars gliding across upper night sky
@@ -207,7 +229,7 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
             life: 0,
             maxLife: 1.45 + Math.random() * 0.55,
             tailLen: 74 + Math.random() * 44,
-            tint: Math.random() > 0.4 ? '#FFF6D6' : '#FFE8EE',
+            colorIdx: Math.random() > 0.4 ? 0 : 2,
           });
         }
 
@@ -215,7 +237,7 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
           const sh = shootingStars[i];
           sh.life += dt;
           if (sh.life >= sh.maxLife) {
-            shootingStars.splice(i, 1);
+            swapRemove(shootingStars, i);
             continue;
           }
           sh.x += sh.vx * dt;
@@ -228,41 +250,40 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
           const uy = sh.vy / spd;
           const tailX = sh.x - ux * sh.tailLen * env;
           const tailY = sh.y - uy * sh.tailLen * env;
+          const midX = (tailX + sh.x) * 0.5;
+          const midY = (tailY + sh.y) * 0.5;
 
-          const grad = ctx.createLinearGradient(tailX, tailY, sh.x, sh.y);
-          grad.addColorStop(0, 'rgba(255, 246, 214, 0)');
-          grad.addColorStop(0.65, `rgba(255, 246, 214, ${(0.38 * env).toFixed(3)})`);
-          grad.addColorStop(1, `rgba(255, 253, 246, ${(0.92 * env).toFixed(3)})`);
-
-          ctx.save();
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = 1.6;
           ctx.lineCap = 'round';
+          // Outer faint tail
+          ctx.globalAlpha = 0.24 * env;
+          ctx.strokeStyle = STAR_COLORS[sh.colorIdx];
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.moveTo(tailX, tailY);
           ctx.lineTo(sh.x, sh.y);
           ctx.stroke();
 
-          ctx.fillStyle = sh.tint;
-          ctx.globalAlpha = env * 0.95;
+          // Bright leading streak
+          ctx.globalAlpha = 0.78 * env;
+          ctx.strokeStyle = '#FFFDF6';
+          ctx.lineWidth = 1.7;
           ctx.beginPath();
-          ctx.arc(sh.x, sh.y, 1.8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          ctx.moveTo(midX, midY);
+          ctx.lineTo(sh.x, sh.y);
+          ctx.stroke();
+
+          const headSprite = starSprites[sh.colorIdx];
+          ctx.globalAlpha = env * 0.95;
+          ctx.drawImage(headSprite.canvas, sh.x - 5.5, sh.y - 5.5, 11, 11);
         }
       }
+
+      ctx.globalAlpha = 1;
     };
 
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', resize, { passive: true });
 
-    if (!active) {
-      drawStaticOrFrame(performance.now(), 0);
-      return () => {
-        window.removeEventListener('resize', resize);
-      };
-    }
-
-    if (reducedMotion) {
+    if (!active || reducedMotion) {
       drawStaticOrFrame(performance.now(), 0);
       return () => {
         window.removeEventListener('resize', resize);
@@ -284,7 +305,9 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
         rafId = requestAnimationFrame(tick);
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const frameMs = now - lastTime;
+      recordFrameTiming(frameMs);
+      const dt = Math.min(0.05, Math.max(0.001, frameMs * 0.001));
       lastTime = now;
       drawStaticOrFrame(now, dt);
       rafId = requestAnimationFrame(tick);
@@ -301,6 +324,7 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
   return (
     <div
       aria-hidden="true"
+      style={{ contain: 'layout style paint' }}
       className={`pointer-events-none fixed inset-0 z-[6] overflow-hidden transition-opacity duration-700 will-change-[opacity] ${
         active ? 'opacity-100' : 'opacity-0'
       }`}
@@ -309,7 +333,7 @@ export const NightStarfield: React.FC<NightStarfieldProps> = React.memo(({ activ
       <svg
         viewBox="0 0 1440 420"
         preserveAspectRatio="xMidYMin slice"
-        className="absolute inset-x-0 top-0 h-[56vh] w-full"
+        className="absolute inset-x-0 top-0 h-[56dvh] w-full"
         fill="none"
       >
         {CONSTELLATIONS.map((c, cIdx) => (

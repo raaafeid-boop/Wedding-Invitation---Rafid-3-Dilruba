@@ -32,6 +32,15 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the blessing was created."
+        },
+        "heartCount": {
+          "type": "integer",
+          "description": "Total number of heart shimmer reactions received from guests."
+        },
+        "lastHeartAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent heart reaction triggering a shimmer across screens."
         }
       },
       "required": ["text", "sender", "colorIndex", "authorId", "createdAt"]

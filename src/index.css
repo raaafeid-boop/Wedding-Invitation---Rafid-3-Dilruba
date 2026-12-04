@@ -15,14 +15,43 @@
     --ink-espresso: #3c262b;
     --rose-gold: #c99870;
     --champagne: #ebd7be;
-    --river-h: clamp(108px, 21.5vh, 360px);
-    --bridge-h: clamp(74px, 12.2vh, 215px);
+    --river-h: clamp(104px, 21.5dvh, 360px);
+    --bridge-h: clamp(72px, 12.2dvh, 215px);
     --stage-w: min(94vw, clamp(860px, 76vw, 1920px));
+    --groom-h: clamp(104px, min(24vw, 27dvh), 410px);
+    --bride-h: clamp(94px, min(21.5vw, 24.5dvh), 370px);
+  }
+
+  @media (min-width: 2200px) {
+    :root {
+      --stage-w: min(88vw, 2440px);
+      --river-h: clamp(220px, 21.5dvh, 440px);
+      --bridge-h: clamp(140px, 12.2dvh, 270px);
+      --groom-h: clamp(220px, min(22vw, 27dvh), 490px);
+      --bride-h: clamp(200px, min(20vw, 24.5dvh), 445px);
+    }
+  }
+
+  @media (max-height: 540px) and (orientation: landscape) {
+    :root {
+      --river-h: clamp(68px, 20dvh, 114px);
+      --bridge-h: clamp(48px, 11.5dvh, 82px);
+      --groom-h: clamp(70px, 24dvh, 124px);
+      --bride-h: clamp(64px, 22dvh, 112px);
+    }
+
+    .part1-header {
+      top: 0.65rem !important;
+    }
   }
 
   html {
     scrollbar-gutter: stable;
     overflow-x: clip;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   body {
@@ -30,6 +59,27 @@
     color: var(--ink-espresso);
     font-family: var(--font-sans);
     overflow-x: clip;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
   }
 }
 
@@ -443,32 +493,26 @@
 @keyframes reunionNoteBloom {
   0% {
     opacity: 0;
-    filter: blur(6px);
     transform: translate3d(-50%, 10px, 0) scale(0.86);
   }
   16% {
     opacity: 1;
-    filter: blur(0px);
     transform: translate3d(-50%, -1px, 0) scale(1.03);
   }
   28% {
     opacity: 1;
-    filter: blur(0px);
     transform: translate3d(-50%, 0px, 0) scale(1);
   }
   62% {
     opacity: 1;
-    filter: blur(0px);
     transform: translate3d(-50%, -3px, 0) scale(1.005);
   }
   84% {
     opacity: 0.96;
-    filter: blur(0px);
     transform: translate3d(-50%, -5px, 0) scale(1);
   }
   100% {
     opacity: 0;
-    filter: blur(4px);
     transform: translate3d(-50%, -8px, 0) scale(0.96);
   }
 }
@@ -550,6 +594,71 @@
   animation: treeCanopyRustle 1.15s cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
+@keyframes skyLanternRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 34dvh, 0) scale(0.72) rotate(-2deg);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(-50%, 16dvh, 0) scale(1.04) rotate(1.5deg);
+  }
+  42% {
+    opacity: 1;
+    transform: translate3d(calc(-50% + 14px), -14dvh, 0) scale(0.96) rotate(-1.8deg);
+  }
+  74% {
+    opacity: 0.96;
+    transform: translate3d(calc(-50% - 10px), -48dvh, 0) scale(0.76) rotate(1.4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -82dvh, 0) scale(0.46) rotate(0deg);
+  }
+}
+
+@keyframes lanternShimmerRing {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.65);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.38);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+@keyframes lanternHeartBurst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.5);
+  }
+  20% {
+    opacity: 0.98;
+    transform: translate3d(var(--bx, 6px), -12px, 0) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--bx, 6px) * 1.7), -54px, 0) scale(0.72);
+  }
+}
+
+.animate-sky-lantern-rise {
+  animation: skyLanternRise 4.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-lantern-shimmer-ring {
+  animation: lanternShimmerRing 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-lantern-heart-burst {
+  animation: lanternHeartBurst 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 .text-balance {
   text-wrap: balance;
 }
@@ -582,7 +691,10 @@
   .animate-reunion-note-shimmer,
   .animate-mist-drift-slow,
   .animate-mist-drift-reverse,
-  .animate-tree-sway {
+  .animate-tree-sway,
+  .animate-sky-lantern-rise,
+  .animate-lantern-shimmer-ring,
+  .animate-lantern-heart-burst {
     animation: none !important;
   }
 }

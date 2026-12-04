@@ -1,8 +1,17 @@
 import React, { useEffect, useRef } from 'react';
-import { getOptimalCanvasDpr, isConstrainedViewportOrDevice } from '../utils/performance';
+import {
+  createFlowerPetalSprite,
+  createOffscreenSprite,
+  getOptimalCanvasDpr,
+  getQualityTier,
+  recordFrameTiming,
+  type SpriteBitmap,
+  syncCanvasSize,
+} from '../utils/performance';
 
 interface WeatherLayerProps {
-  progress: number;
+  progress?: number;
+  progressRef?: React.MutableRefObject<number>;
   isReuniting: boolean;
   lightsOff: boolean;
 }
@@ -32,80 +41,59 @@ interface WindWisp {
   amp: number;
   speed: number;
   phase: number;
-  thickness: number;
   alpha: number;
 }
 
 const DAY_PETAL_PALETTE = [
-  { fill: '#F4A4B8', vein: '#E27D96' }, // Soft blush rose
-  { fill: '#E36B88', vein: '#B84764' }, // Romantic rose
-  { fill: '#FFF1E8', vein: '#F0C7BA' }, // Cream sakura
-  { fill: '#F9C4B4', vein: '#E09784' }, // Warm peach blossom
-  { fill: '#EB8CA4', vein: '#C6647E' }, // Mauve pink
+  { fill: '#F4A4B8', vein: '#E27D96' },
+  { fill: '#E36B88', vein: '#B84764' },
+  { fill: '#FFF1E8', vein: '#F0C7BA' },
+  { fill: '#F9C4B4', vein: '#E09784' },
+  { fill: '#EB8CA4', vein: '#C6647E' },
 ];
 
 const NIGHT_PETAL_PALETTE = [
-  { fill: '#F6B8C8', vein: '#DC859E' }, // Moonlit rose
-  { fill: '#FFE7CF', vein: '#E6B88B' }, // Warm champagne glow
-  { fill: '#F39CB2', vein: '#C86D86' }, // Candlelit pink
-  { fill: '#FBECE2', vein: '#D9B29E' }, // Ivory silk
-  { fill: '#E8A5B8', vein: '#BD748B' }, // Soft dusk rose
+  { fill: '#F6B8C8', vein: '#DC859E' },
+  { fill: '#FFE7CF', vein: '#E6B88B' },
+  { fill: '#F39CB2', vein: '#C86D86' },
+  { fill: '#FBECE2', vein: '#D9B29E' },
+  { fill: '#E8A5B8', vein: '#BD748B' },
 ];
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
-function drawFlowerPetal(
-  ctx: CanvasRenderingContext2D,
-  p: Petal,
-  darkMode: boolean,
-  opacity: number
-) {
-  const pal = (darkMode ? NIGHT_PETAL_PALETTE : DAY_PETAL_PALETTE)[p.paletteIndex];
-  const tumble = Math.cos(p.tumblePhase);
-  const scaleY = 0.32 + 0.68 * Math.abs(tumble);
-  const s = p.size;
-
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(p.rot);
-  ctx.scale(1, scaleY);
-  ctx.globalAlpha = opacity;
-
-  // Curved notched flower petal silhouette
-  ctx.fillStyle = pal.fill;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.9, 0);
-  ctx.bezierCurveTo(-s * 0.55, -s * 0.78, s * 0.48, -s * 0.88, s * 0.96, -s * 0.16);
-  ctx.quadraticCurveTo(s * 0.72, 0, s * 0.96, s * 0.16);
-  ctx.bezierCurveTo(s * 0.48, s * 0.88, -s * 0.55, s * 0.78, -s * 0.9, 0);
-  ctx.closePath();
-  ctx.fill();
-
-  // Delicate center petal vein / shading fold
-  ctx.strokeStyle = pal.vein;
-  ctx.lineWidth = Math.max(0.6, s * 0.11);
-  ctx.lineCap = 'round';
-  ctx.globalAlpha = opacity * 0.55;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.65, 0);
-  ctx.quadraticCurveTo(0, s * 0.08, s * 0.62, 0);
-  ctx.stroke();
-
-  ctx.restore();
+function createWispSprite(rgb: string): SpriteBitmap {
+  return createOffscreenSprite(160, 26, 1, (ctx, _cx, cy) => {
+    const grad = ctx.createLinearGradient(0, cy, 160, cy);
+    grad.addColorStop(0, `rgba(${rgb}, 0)`);
+    grad.addColorStop(0.28, `rgba(${rgb}, 0.72)`);
+    grad.addColorStop(0.65, `rgba(${rgb}, 1)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2, cy);
+    ctx.bezierCurveTo(54, cy - 8, 108, cy + 8, 158, cy);
+    ctx.stroke();
+  });
 }
 
 export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
-  progress,
+  progress = 0,
+  progressRef: externalProgressRef,
   isReuniting,
   lightsOff,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mistWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const progressRef = useRef(progress);
-  progressRef.current = progress;
+  const fallbackProgressRef = useRef(progress);
+  fallbackProgressRef.current = progress;
+  const activeProgressRef = externalProgressRef ?? fallbackProgressRef;
+
   const isReunitingRef = useRef(isReuniting);
   isReunitingRef.current = isReuniting;
   const lightsOffRef = useRef(lightsOff);
@@ -114,7 +102,7 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     const reducedMotion =
@@ -123,21 +111,28 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
 
     let width = Math.max(320, window.innerWidth);
     let height = Math.max(320, window.innerHeight);
+    let dpr = getOptimalCanvasDpr(width, height);
 
     const resize = () => {
       width = Math.max(320, window.innerWidth);
       height = Math.max(320, window.innerHeight);
-      const dpr = getOptimalCanvasDpr(width);
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      dpr = syncCanvasSize(canvas, ctx, width, height);
     };
     resize();
 
-    const constrained = isConstrainedViewportOrDevice(width);
+    // Pre-bake petal & wind-wisp bitmaps once (eliminates per-frame gradients and Bezier stroking)
+    const SPRITE_BASE_SIZE = 10;
+    const daySprites = DAY_PETAL_PALETTE.map((p) =>
+      createFlowerPetalSprite(p.fill, p.vein, SPRITE_BASE_SIZE)
+    );
+    const nightSprites = NIGHT_PETAL_PALETTE.map((p) =>
+      createFlowerPetalSprite(p.fill, p.vein, SPRITE_BASE_SIZE)
+    );
+    const dayWispSprite = createWispSprite('255, 250, 246');
+    const nightWispSprite = createWispSprite('255, 232, 214');
 
-    // Gentle pool of tumbling flower petals driven by calm breeze + occasional short wind gusts
-    const MAX_PETALS = constrained ? 38 : 54;
+    const tier = getQualityTier(width);
+    const MAX_PETALS = tier === 'lite' ? 24 : tier === 'balanced' ? 36 : 50;
     const petals: Petal[] = Array.from({ length: MAX_PETALS }, (_, idx) => {
       const depth = 0.25 + ((idx * 37) % 75) / 100;
       return {
@@ -159,17 +154,15 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
       };
     });
 
-    // Delicate wind-stream ribbons (subtle during calm, brisk during brief gusts)
-    const MAX_WISPS = constrained ? 6 : 10;
+    const MAX_WISPS = tier === 'lite' ? 4 : tier === 'balanced' ? 6 : 9;
     const wisps: WindWisp[] = Array.from({ length: MAX_WISPS }, (_, idx) => ({
       x: Math.random() * width,
       yFrac: 0.1 + ((idx * 0.081) % 0.8),
-      len: 95 + (idx % 4) * 52,
+      len: 105 + (idx % 4) * 52,
       amp: 7 + (idx % 3) * 6,
       speed: 44 + (idx % 5) * 20,
       phase: idx * 1.19,
-      thickness: 0.75 + (idx % 3) * 0.45,
-      alpha: 0.1 + (idx % 4) * 0.04,
+      alpha: 0.11 + (idx % 4) * 0.04,
     }));
 
     let currentIntensity = 0.24;
@@ -189,13 +182,14 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
         return;
       }
 
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const rawDtMs = now - lastTime;
       lastTime = now;
+      recordFrameTiming(rawDtMs);
+
+      const dt = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
       const t = now * 0.001;
+      const prox = isReunitingRef.current ? 1 : clamp01(activeProgressRef.current);
 
-      const prox = isReunitingRef.current ? 1 : clamp01(progressRef.current);
-
-      // Schedule occasional sudden short wind gusts (~3s burst every 12-20s)
       if (now > gustStartedAt + gustDurationMs) {
         gustStartedAt = now + 12000 + Math.random() * 8000;
         gustDurationMs = 2800 + Math.random() * 1100;
@@ -205,8 +199,10 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
       let gustPulse = 0;
       if (now >= gustStartedAt && now <= gustStartedAt + gustDurationMs) {
         const u = (now - gustStartedAt) / gustDurationMs;
-        // Quick sudden ramp-in (first 22%), brief peak, smooth tail fade
-        const shape = u < 0.22 ? Math.sin((u / 0.22) * (Math.PI / 2)) : Math.cos(((u - 0.22) / 0.78) * (Math.PI / 2));
+        const shape =
+          u < 0.22
+            ? Math.sin((u / 0.22) * (Math.PI / 2))
+            : Math.cos(((u - 0.22) / 0.78) * (Math.PI / 2));
         gustPulse = Math.pow(Math.max(0, shape), 1.35) * gustStrength;
       }
 
@@ -214,7 +210,6 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
       const targetIntensity = clamp01(0.2 + prox * 0.08 + gentleBreath * 0.06 + gustPulse * 0.66);
       const targetWind = clamp01(0.06 + gentleBreath * 0.06 + gustPulse * 0.88);
 
-      // Fast response when a sudden gust arrives, gentle settle back to calm
       const rate = targetWind > currentWindStrength ? 3.8 : 1.15;
       const smooth = 1 - Math.exp(-rate * dt);
       currentIntensity += (targetIntensity - currentIntensity) * smooth;
@@ -225,6 +220,7 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
         mistWrapRef.current.style.opacity = mistOpacity.toFixed(3);
       }
 
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
       const darkMode = lightsOffRef.current;
@@ -232,9 +228,13 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
       const globalWindVx = windSweepDir * (10 + currentWindStrength * 145);
       const globalUpdraft = Math.sin(t * 0.45) * (3 + currentWindStrength * 16);
 
-      // 1. Flowy wind ribbons (whisper-soft normally, sweeping briskly only during brief gusts)
+      // 1. Pre-baked Wind Ribbons (drawn via fast cached sprite blitting)
       if (!reducedMotion && currentWindStrength > 0.1) {
-        const wispCount = Math.max(2, Math.round(wisps.length * clamp01(0.18 + currentWindStrength * 0.95)));
+        const wispSprite = darkMode ? nightWispSprite : dayWispSprite;
+        const wispCount = Math.max(
+          2,
+          Math.round(wisps.length * clamp01(0.18 + currentWindStrength * 0.95))
+        );
         for (let i = 0; i < wispCount; i++) {
           const w = wisps[i];
           const flowVx = (w.speed * 0.55 + globalWindVx * 0.78) * (0.55 + currentWindStrength * 0.9);
@@ -245,47 +245,37 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
             w.x = width + w.len + 40;
           }
 
+          const wispAlpha =
+            w.alpha * clamp01(0.2 + currentWindStrength * 1.05) * (darkMode ? 0.52 : 0.8);
+          if (wispAlpha <= 0.01) continue;
+
           const baseY =
             w.yFrac * height +
             Math.sin(t * 0.65 + w.phase) * w.amp * (0.65 + currentWindStrength * 0.6);
-          const waveY1 = baseY - Math.sin(t * 1.1 + w.phase) * (w.amp * 0.75);
-          const waveY2 = baseY + Math.cos(t * 0.95 + w.phase) * (w.amp * 0.75);
-
-          const wispAlpha =
-            w.alpha * clamp01(0.2 + currentWindStrength * 1.05) * (darkMode ? 0.5 : 0.78);
-          if (wispAlpha <= 0.01) continue;
-
-          const grad = ctx.createLinearGradient(w.x, baseY, w.x + w.len, baseY);
-          const rgb = darkMode ? '255, 232, 214' : '255, 250, 246';
-          grad.addColorStop(0, `rgba(${rgb}, 0)`);
-          grad.addColorStop(0.28, `rgba(${rgb}, ${(wispAlpha * 0.75).toFixed(3)})`);
-          grad.addColorStop(0.65, `rgba(${rgb}, ${wispAlpha.toFixed(3)})`);
-          grad.addColorStop(1, `rgba(${rgb}, 0)`);
-
-          ctx.strokeStyle = grad;
-          ctx.lineWidth = w.thickness + currentWindStrength * 0.75;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(w.x, baseY);
-          ctx.bezierCurveTo(
-            w.x + w.len * 0.34,
-            waveY1,
-            w.x + w.len * 0.68,
-            waveY2,
-            w.x + w.len,
-            baseY + Math.sin(t * 0.8 + w.phase) * 4
+          ctx.globalAlpha = wispAlpha;
+          ctx.drawImage(
+            wispSprite.canvas,
+            w.x,
+            baseY - 12,
+            w.len,
+            24 * (0.85 + currentWindStrength * 0.35)
           );
-          ctx.stroke();
         }
       }
 
-      // 2. Calmly drifting flower petals (accelerated briefly during gusts)
-      const activeCount = Math.max(10, Math.round(MAX_PETALS * currentIntensity));
+      // 2. Tumbling Flower Petals rendered via offscreen bitmap atlas (zero path tessellation/GC)
+      const runtimeTier = getQualityTier(width);
+      const tierCap = runtimeTier === 'lite' ? 24 : runtimeTier === 'balanced' ? 36 : MAX_PETALS;
+      const effectivePool = Math.min(petals.length, tierCap);
+      const activeCount = Math.max(8, Math.round(effectivePool * currentIntensity));
+      const sprites = darkMode ? nightSprites : daySprites;
+
       for (let i = 0; i < activeCount; i++) {
         const p = petals[i];
         if (!reducedMotion) {
           const spatialWave = Math.sin(p.y * 0.006 - t * 1.05 + p.x * 0.003 + p.swayPhase);
-          const swirlX = Math.cos(t * p.swayFreq + p.swayPhase) * (p.swayAmp + currentWindStrength * 14);
+          const swirlX =
+            Math.cos(t * p.swayFreq + p.swayPhase) * (p.swayAmp + currentWindStrength * 14);
           const swirlY = spatialWave * (4 + currentWindStrength * 14);
 
           const vx = (p.baseVx * 0.6 + globalWindVx) * (0.45 + p.depth * 0.75) + swirlX;
@@ -315,11 +305,29 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
         }
 
         const tailFade = i > activeCount - 6 ? clamp01((activeCount - i) / 6) : 1;
-        const opacity = p.alpha * tailFade * clamp01(0.45 + currentIntensity * 0.45);
+        const opacity = Math.min(0.82, p.alpha * tailFade * clamp01(0.45 + currentIntensity * 0.45));
         if (opacity <= 0.015) continue;
 
-        drawFlowerPetal(ctx, p, darkMode, Math.min(0.82, opacity));
+        const sprite = sprites[p.paletteIndex];
+        const s = p.size / SPRITE_BASE_SIZE;
+        const scaleY = s * (0.32 + 0.68 * Math.abs(Math.cos(p.tumblePhase)));
+        const cosR = Math.cos(p.rot);
+        const sinR = Math.sin(p.rot);
+
+        ctx.setTransform(
+          dpr * (cosR * s),
+          dpr * (sinR * s),
+          dpr * (-sinR * scaleY),
+          dpr * (cosR * scaleY),
+          dpr * p.x,
+          dpr * p.y
+        );
+        ctx.globalAlpha = opacity;
+        ctx.drawImage(sprite.canvas, -sprite.halfW, -sprite.halfH, sprite.logicalW, sprite.logicalH);
       }
+
+      ctx.globalAlpha = 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       if (!reducedMotion) {
         rafId = requestAnimationFrame(drawFrame);
@@ -333,7 +341,7 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
     };
 
     rafId = requestAnimationFrame(drawFrame);
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', resize, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
@@ -347,8 +355,8 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
     <div
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-[7] overflow-hidden select-none"
+      style={{ contain: 'layout style paint' }}
     >
-      {/* Subtle breezy atmospheric wisps synced with wind gusts */}
       <div
         ref={mistWrapRef}
         style={{ opacity: 0.22 }}
@@ -364,7 +372,6 @@ export const WeatherLayer: React.FC<WeatherLayerProps> = React.memo(({
         />
       </div>
 
-      {/* 60fps Flowy Wind Ribbons & Tumbling Flower Petals */}
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
     </div>
   );

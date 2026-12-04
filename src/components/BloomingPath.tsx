@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface BloomingPathProps {
-  progress: number;
-  fadeOutOpacity: number;
+  progress?: number;
+  fadeOutOpacity?: number;
+  progressRef?: React.MutableRefObject<number>;
+  progressSubscribersRef?: React.MutableRefObject<Set<() => void>>;
 }
 
 interface BloomPoint {
@@ -38,7 +40,7 @@ const RIGHT_BLOOMS: BloomPoint[] = [
 function BloomGlyph({ kind, color }: { kind: BloomPoint['kind']; color: string }) {
   if (kind === 'flower') {
     return (
-      <svg viewBox="0 0 24 24" className="h-4 w-4 sm:h-[18px] sm:w-[18px] 2xl:h-6 2xl:w-6 drop-shadow-[0_2px_4px_rgba(122,28,56,0.18)]" fill="none">
+      <svg viewBox="0 0 24 24" className="h-4 w-4 sm:h-[18px] sm:w-[18px] 2xl:h-6 2xl:w-6" fill="none">
         <circle cx="12" cy="6.2" r="3.6" fill={color} />
         <circle cx="17.5" cy="10.2" r="3.6" fill={color} />
         <circle cx="15.4" cy="16.6" r="3.6" fill={color} />
@@ -66,9 +68,54 @@ function BloomGlyph({ kind, color }: { kind: BloomPoint['kind']; color: string }
 }
 
 export const BloomingPath: React.FC<BloomingPathProps> = React.memo(({
-  progress,
-  fadeOutOpacity,
+  progress = 0,
+  fadeOutOpacity = 1,
+  progressRef,
+  progressSubscribersRef,
 }) => {
+  const leftElRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const rightElRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const leftRevealedRef = useRef<boolean[]>(LEFT_BLOOMS.map(() => false));
+  const rightRevealedRef = useRef<boolean[]>(RIGHT_BLOOMS.map(() => false));
+
+  useEffect(() => {
+    const syncBlooms = (p: number, force = false) => {
+      for (let idx = 0; idx < LEFT_BLOOMS.length; idx++) {
+        const b = LEFT_BLOOMS[idx];
+        const revealed = p >= b.pct * 0.92;
+        if (!force && leftRevealedRef.current[idx] === revealed) continue;
+        leftRevealedRef.current[idx] = revealed;
+        const el = leftElRefs.current[idx];
+        if (!el) continue;
+        el.style.transform = `translate3d(-50%, ${b.offsetY}px, 0) scale(${revealed ? b.scale : 0.15}) rotate(${revealed ? idx * 14 - 16 : -35}deg)`;
+        el.style.opacity = revealed ? '0.95' : '0';
+      }
+
+      for (let idx = 0; idx < RIGHT_BLOOMS.length; idx++) {
+        const b = RIGHT_BLOOMS[idx];
+        const revealed = p >= b.pct * 0.92;
+        if (!force && rightRevealedRef.current[idx] === revealed) continue;
+        rightRevealedRef.current[idx] = revealed;
+        const el = rightElRefs.current[idx];
+        if (!el) continue;
+        el.style.transform = `translate3d(50%, ${b.offsetY}px, 0) scale(${revealed ? b.scale : 0.15}) rotate(${revealed ? 16 - idx * 14 : 35}deg)`;
+        el.style.opacity = revealed ? '0.95' : '0';
+      }
+    };
+
+    if (progressRef && progressSubscribersRef) {
+      syncBlooms(progressRef.current, true);
+      const onProgress = () => syncBlooms(progressRef.current, false);
+      const subs = progressSubscribersRef.current;
+      subs.add(onProgress);
+      return () => {
+        subs.delete(onProgress);
+      };
+    }
+
+    syncBlooms(progress, true);
+  }, [progress, progressRef, progressSubscribersRef]);
+
   if (fadeOutOpacity <= 0.01) return null;
 
   return (
@@ -78,43 +125,40 @@ export const BloomingPath: React.FC<BloomingPathProps> = React.memo(({
       className="pointer-events-none absolute inset-x-[9%] bottom-[calc(var(--bridge-h)*0.47)] z-[11] flex items-center justify-center"
     >
       {/* Left blooming flowers, rose petals & sparkles trailing Rafid */}
-      {LEFT_BLOOMS.map((b, idx) => {
-        const revealed = progress >= b.pct * 0.92;
-        const leftPct = b.pct * 46; // 0..46% from left edge toward center
-        return (
-          <div
-            key={`l-${idx}`}
-            style={{
-              left: `${leftPct}%`,
-              transform: `translate3d(-50%, ${b.offsetY}px, 0) scale(${revealed ? b.scale : 0.15}) rotate(${revealed ? idx * 14 - 16 : -35}deg)`,
-              opacity: revealed ? 0.95 : 0,
-            }}
-            className="absolute bottom-0 transition-all duration-500 ease-out will-change-[opacity,transform]"
-          >
-            <BloomGlyph kind={b.kind} color={b.color} />
-          </div>
-        );
-      })}
+      {LEFT_BLOOMS.map((b, idx) => (
+        <div
+          key={`l-${idx}`}
+          ref={(el) => {
+            leftElRefs.current[idx] = el;
+          }}
+          style={{
+            left: `${b.pct * 46}%`,
+            transform: `translate3d(-50%, ${b.offsetY}px, 0) scale(0.15) rotate(-35deg)`,
+            opacity: 0,
+          }}
+          className="absolute bottom-0 transition-all duration-500 ease-out will-change-[opacity,transform]"
+        >
+          <BloomGlyph kind={b.kind} color={b.color} />
+        </div>
+      ))}
 
       {/* Right blooming flowers, rose petals & sparkles trailing Dilruba */}
-      {RIGHT_BLOOMS.map((b, idx) => {
-        const revealed = progress >= b.pct * 0.92;
-        const rightPct = b.pct * 46; // 0..46% from right edge toward center
-        return (
-          <div
-            key={`r-${idx}`}
-            style={{
-              right: `${rightPct}%`,
-              transform: `translate3d(50%, ${b.offsetY}px, 0) scale(${revealed ? b.scale : 0.15}) rotate(${revealed ? 16 - idx * 14 : 35}deg)`,
-              opacity: revealed ? 0.95 : 0,
-            }}
-            className="absolute bottom-0 transition-all duration-500 ease-out will-change-[opacity,transform]"
-          >
-            <BloomGlyph kind={b.kind} color={b.color} />
-          </div>
-        );
-      })}
+      {RIGHT_BLOOMS.map((b, idx) => (
+        <div
+          key={`r-${idx}`}
+          ref={(el) => {
+            rightElRefs.current[idx] = el;
+          }}
+          style={{
+            right: `${b.pct * 46}%`,
+            transform: `translate3d(50%, ${b.offsetY}px, 0) scale(0.15) rotate(35deg)`,
+            opacity: 0,
+          }}
+          className="absolute bottom-0 transition-all duration-500 ease-out will-change-[opacity,transform]"
+        >
+          <BloomGlyph kind={b.kind} color={b.color} />
+        </div>
+      ))}
     </div>
   );
 });
-

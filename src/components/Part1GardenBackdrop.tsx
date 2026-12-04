@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 
 interface Part1GardenBackdropProps {
-  progress: number;
+  progress?: number;
+  progressRef?: React.MutableRefObject<number>;
+  progressSubscribersRef?: React.MutableRefObject<Set<() => void>>;
   opacity: number;
   cloudPuff?: { id: number; key: number } | null;
   treeRustle?: { side: 'left' | 'right'; key: number } | null;
@@ -9,6 +11,11 @@ interface Part1GardenBackdropProps {
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function smoothstepRange(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 export interface CloudFlightConfig {
@@ -111,15 +118,20 @@ const SKY_BIRDS: BirdFlightConfig[] = [
 ];
 
 export const Part1GardenBackdrop: React.FC<Part1GardenBackdropProps> = React.memo(({
-  progress,
+  progress = 0,
+  progressRef,
+  progressSubscribersRef,
   opacity,
   cloudPuff = null,
   treeRustle = null,
 }) => {
+  const rainbowRef = useRef<HTMLDivElement>(null);
   const cloudsRef = useRef<HTMLDivElement>(null);
   const birdsRef = useRef<HTMLDivElement>(null);
   const farHillRef = useRef<SVGSVGElement>(null);
   const mandapRef = useRef<HTMLDivElement>(null);
+  const mandapGlowRef = useRef<SVGEllipseElement>(null);
+  const mandapLightsRef = useRef<SVGGElement>(null);
   const midMeadowRef = useRef<SVGSVGElement>(null);
   const nearSlopeRef = useRef<SVGSVGElement>(null);
 
@@ -128,6 +140,37 @@ export const Part1GardenBackdrop: React.FC<Part1GardenBackdropProps> = React.mem
 
   const targetRef = useRef({ x: 0, y: 0 });
   const currentRef = useRef({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const syncProgressVisuals = (pRaw: number) => {
+      const p = clamp(pRaw, 0, 1);
+      const rainbowAlpha = smoothstepRange(0.7, 0.96, p);
+      if (rainbowRef.current) {
+        rainbowRef.current.style.opacity = rainbowAlpha > 0.01 ? (rainbowAlpha * 0.68).toFixed(3) : '0';
+      }
+      if (mandapRef.current) {
+        mandapRef.current.style.opacity = (0.54 + p * 0.4).toFixed(3);
+      }
+      if (mandapGlowRef.current) {
+        mandapGlowRef.current.style.opacity = (0.75 + p * 0.25).toFixed(3);
+      }
+      if (mandapLightsRef.current) {
+        mandapLightsRef.current.style.opacity = (0.55 + p * 0.45).toFixed(3);
+      }
+    };
+
+    if (progressRef && progressSubscribersRef) {
+      const onProgress = () => syncProgressVisuals(progressRef.current);
+      onProgress();
+      const subs = progressSubscribersRef.current;
+      subs.add(onProgress);
+      return () => {
+        subs.delete(onProgress);
+      };
+    }
+
+    syncProgressVisuals(progress);
+  }, [progress, progressRef, progressSubscribersRef]);
 
   useEffect(() => {
     const reducedMotion =
@@ -218,54 +261,46 @@ export const Part1GardenBackdrop: React.FC<Part1GardenBackdropProps> = React.mem
     };
   }, []);
 
-function smoothstepRange(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
   if (opacity <= 0.01) return null;
-
-  const rainbowAlpha = smoothstepRange(0.7, 0.96, progress);
 
   return (
     <div
       aria-hidden="true"
-      style={{ opacity }}
+      style={{ opacity, contain: 'layout style paint' }}
       className="pointer-events-none fixed inset-0 z-[4] overflow-hidden select-none will-change-[opacity]"
     >
       {/* Pastel Double-Rainbow Arc fading in softly behind the Mandap & Bridge Floral Arch after 70% */}
-      {rainbowAlpha > 0.01 && (
-        <div
-          style={{
-            opacity: (rainbowAlpha * 0.72).toFixed(3),
-            maskImage:
-              'radial-gradient(ellipse 72% 84% at 50% 88%, rgba(0,0,0,0.95) 28%, rgba(0,0,0,0.65) 68%, transparent 100%)',
-            WebkitMaskImage:
-              'radial-gradient(ellipse 72% 84% at 50% 88%, rgba(0,0,0,0.95) 28%, rgba(0,0,0,0.65) 68%, transparent 100%)',
-          }}
-          className="pointer-events-none absolute bottom-[27%] sm:bottom-[30%] left-1/2 w-[112vw] max-w-[1600px] -translate-x-1/2 blur-[4px] will-change-[opacity]"
-        >
-          <svg viewBox="0 0 1000 500" className="h-auto w-full overflow-visible" fill="none">
-            <g>
-              {/* Faint Outer Secondary Pastel Rainbow (reversed spectrum) */}
-              <path d="M 46 475 A 454 415 0 0 1 954 475" stroke="#D8C2EC" strokeOpacity="0.24" strokeWidth="7" />
-              <path d="M 54 475 A 446 407 0 0 1 946 475" stroke="#BFE0F0" strokeOpacity="0.24" strokeWidth="7" />
-              <path d="M 62 475 A 438 399 0 0 1 938 475" stroke="#C8E4C8" strokeOpacity="0.22" strokeWidth="7" />
-              <path d="M 70 475 A 430 391 0 0 1 930 475" stroke="#FBF0BC" strokeOpacity="0.24" strokeWidth="7" />
-              <path d="M 78 475 A 422 383 0 0 1 922 475" stroke="#F8C8AE" strokeOpacity="0.24" strokeWidth="7" />
-              <path d="M 86 475 A 414 375 0 0 1 914 475" stroke="#F3AFC2" strokeOpacity="0.24" strokeWidth="7" />
+      <div
+        ref={rainbowRef}
+        style={{
+          opacity: 0,
+          maskImage:
+            'radial-gradient(ellipse 72% 84% at 50% 88%, rgba(0,0,0,0.92) 28%, rgba(0,0,0,0.58) 66%, transparent 100%)',
+          WebkitMaskImage:
+            'radial-gradient(ellipse 72% 84% at 50% 88%, rgba(0,0,0,0.92) 28%, rgba(0,0,0,0.58) 66%, transparent 100%)',
+        }}
+        className="pointer-events-none absolute bottom-[27%] sm:bottom-[30%] left-1/2 w-[112vw] max-w-[1600px] -translate-x-1/2 will-change-[opacity]"
+      >
+        <svg viewBox="0 0 1000 500" className="h-auto w-full overflow-visible" fill="none">
+          <g>
+            {/* Faint Outer Secondary Pastel Rainbow (reversed spectrum) */}
+            <path d="M 46 475 A 454 415 0 0 1 954 475" stroke="#D8C2EC" strokeOpacity="0.2" strokeWidth="9" />
+            <path d="M 54 475 A 446 407 0 0 1 946 475" stroke="#BFE0F0" strokeOpacity="0.2" strokeWidth="9" />
+            <path d="M 62 475 A 438 399 0 0 1 938 475" stroke="#C8E4C8" strokeOpacity="0.18" strokeWidth="9" />
+            <path d="M 70 475 A 430 391 0 0 1 930 475" stroke="#FBF0BC" strokeOpacity="0.2" strokeWidth="9" />
+            <path d="M 78 475 A 422 383 0 0 1 922 475" stroke="#F8C8AE" strokeOpacity="0.2" strokeWidth="9" />
+            <path d="M 86 475 A 414 375 0 0 1 914 475" stroke="#F3AFC2" strokeOpacity="0.2" strokeWidth="9" />
 
-              {/* Primary Soft Romantic Pastel Rainbow Arc */}
-              <path d="M 124 478 A 376 342 0 0 1 876 478" stroke="#F2A4BA" strokeOpacity="0.46" strokeWidth="10" />
-              <path d="M 134 478 A 366 332 0 0 1 866 478" stroke="#F9CAAE" strokeOpacity="0.46" strokeWidth="10" />
-              <path d="M 144 478 A 356 322 0 0 1 856 478" stroke="#FDF2BC" strokeOpacity="0.46" strokeWidth="10" />
-              <path d="M 154 478 A 346 312 0 0 1 846 478" stroke="#C6E4C5" strokeOpacity="0.44" strokeWidth="10" />
-              <path d="M 164 478 A 336 302 0 0 1 836 478" stroke="#BCE0F2" strokeOpacity="0.44" strokeWidth="10" />
-              <path d="M 174 478 A 326 292 0 0 1 826 478" stroke="#D8C2EB" strokeOpacity="0.42" strokeWidth="10" />
-            </g>
-          </svg>
-        </div>
-      )}
+            {/* Primary Soft Romantic Pastel Rainbow Arc */}
+            <path d="M 124 478 A 376 342 0 0 1 876 478" stroke="#F2A4BA" strokeOpacity="0.38" strokeWidth="12" />
+            <path d="M 134 478 A 366 332 0 0 1 866 478" stroke="#F9CAAE" strokeOpacity="0.38" strokeWidth="12" />
+            <path d="M 144 478 A 356 322 0 0 1 856 478" stroke="#FDF2BC" strokeOpacity="0.38" strokeWidth="12" />
+            <path d="M 154 478 A 346 312 0 0 1 846 478" stroke="#C6E4C5" strokeOpacity="0.36" strokeWidth="12" />
+            <path d="M 164 478 A 336 302 0 0 1 836 478" stroke="#BCE0F2" strokeOpacity="0.36" strokeWidth="12" />
+            <path d="M 174 478 A 326 292 0 0 1 826 478" stroke="#D8C2EB" strokeOpacity="0.34" strokeWidth="12" />
+          </g>
+        </svg>
+      </div>
 
       {/* Realistic Free-Moving Cumulus Clouds drifting smoothly at distinct sky heights */}
       <div
@@ -311,7 +346,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
                     </radialGradient>
                   </defs>
 
-                  {/* Soft atmospheric underside mist (zero SVG filter cost) */}
                   <ellipse
                     cx="90"
                     cy="66"
@@ -347,7 +381,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
                     </g>
                   )}
 
-                  {/* Sunlit ivory highlights along upper cloud ridges */}
                   <ellipse cx="78" cy="34" rx="22" ry="10" fill="#FFFFFF" fillOpacity="0.45" />
                   <ellipse cx="108" cy="39" rx="18" ry="8" fill="#FFFFFF" fillOpacity="0.38" />
                 </svg>
@@ -376,8 +409,7 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
             } absolute will-change-transform`}
           >
             <div style={{ transform: `scale(${b.scale})` }}>
-              <svg viewBox="0 0 56 36" className="h-6 w-10 sm:h-7 sm:w-12 2xl:h-9 2xl:w-16 drop-shadow-[0_2px_3px_rgba(92,48,58,0.14)]" fill="none">
-                {/* Far Wing (slightly higher & softer tone) */}
+              <svg viewBox="0 0 56 36" className="h-6 w-10 sm:h-7 sm:w-12 2xl:h-9 2xl:w-16" fill="none">
                 <g
                   className="animate-bird-wing-far"
                   style={{ animationDuration: `${b.flapDurationSec}s` }}
@@ -389,28 +421,23 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
                   />
                 </g>
 
-                {/* Fanned Feathered Tail */}
                 <path
                   d="M17 21 L5 18.5 L8 21.2 L4.5 23.5 L17 23 Z"
                   fill={b.wingColor}
                 />
 
-                {/* Streamlined Bird Body, Chest, Neck, Head & Slender Beak */}
                 <path
                   d="M15 21.5 C20 18.5, 29 18, 35 19.5 C38 17.2, 41.5 16.5, 43.8 18 C45 18.8, 45.2 20.4, 44 21.6 C41.5 23.8, 35.5 25.4, 27 25.2 C21.5 25, 17.5 23.6, 15 21.5 Z"
                   fill={b.bodyColor}
                 />
-                {/* Soft sunlit underside / breast shading */}
                 <path
                   d="M20 22.8 C25 24.5, 34 24.4, 40.5 22 C37.5 24.4, 29.5 25.5, 20 22.8 Z"
                   fill={b.bellyColor}
                   fillOpacity="0.85"
                 />
-                {/* Delicate Beak & Tiny Eye */}
                 <polygon points="44.2,18.7 48.2,19.8 44.1,20.7" fill="#D59B6B" />
                 <circle cx="42.1" cy="18.9" r="0.75" fill="#2F2126" />
 
-                {/* Near Articulated Wing with Swept Primary Feathers */}
                 <g
                   className="animate-bird-wing"
                   style={{ animationDuration: `${b.flapDurationSec}s` }}
@@ -421,7 +448,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
                     stroke={b.wingColor}
                     strokeWidth="0.6"
                   />
-                  {/* Subtle primary wing feather accent */}
                   <path
                     d="M15 6.5 Q22 12 26.5 19.2"
                     stroke={b.wingColor}
@@ -446,7 +472,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
           className="absolute inset-x-[-4%] bottom-0 h-[94%] w-[108%] will-change-transform"
           fill="none"
         >
-          {/* Distant sage-blush garden hill */}
           <path
             d="M0 184 Q240 124 540 164 T1060 152 T1440 180 L1440 440 L0 440 Z"
             fill="#E3DCD2"
@@ -458,7 +483,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
             strokeWidth="2"
           />
 
-          {/* Distant soft cypress & rounded garden trees along far ridge */}
           <ellipse cx="148" cy="140" rx="20" ry="42" fill="#B6C6B1" fillOpacity="0.62" />
           <ellipse cx="192" cy="148" rx="15" ry="30" fill="#C4D1BE" fillOpacity="0.58" />
           <circle cx="290" cy="146" r="24" fill="#C8D3BE" fillOpacity="0.55" />
@@ -472,27 +496,25 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
           ref={mandapRef}
           style={{
             transform: 'translate3d(-50%, 0, 0)',
-            opacity: 0.54 + progress * 0.4,
+            opacity: 0.54,
           }}
           className="absolute bottom-[34%] sm:bottom-[36%] left-1/2 w-[clamp(165px,20vw,410px)] will-change-transform"
         >
           <svg viewBox="0 0 240 190" className="h-auto w-full" fill="none">
             <defs>
               <radialGradient id="mandapGlow" cx="50%" cy="52%" r="50%">
-                <stop offset="0%" stopColor="#FFF7DC" stopOpacity={0.75 + progress * 0.25} />
-                <stop offset="55%" stopColor="#FAD5B0" stopOpacity="0.32" />
+                <stop offset="0%" stopColor="#FFF7DC" stopOpacity="0.92" />
+                <stop offset="55%" stopColor="#FAD5B0" stopOpacity="0.34" />
                 <stop offset="100%" stopColor="#FAD5B0" stopOpacity="0" />
               </radialGradient>
             </defs>
 
-            <ellipse cx="120" cy="108" rx="68" ry="62" fill="url(#mandapGlow)" />
+            <ellipse ref={mandapGlowRef} cx="120" cy="108" rx="68" ry="62" fill="url(#mandapGlow)" style={{ opacity: 0.75 }} />
 
-            {/* Left & Right Papercraft Arch Pillars with climbing garden greenery */}
             <rect x="52" y="72" width="12" height="106" rx="4" fill="#E3C3BC" stroke="#FFFDF9" strokeWidth="1.2" />
             <rect x="176" y="72" width="12" height="106" rx="4" fill="#E3C3BC" stroke="#FFFDF9" strokeWidth="1.2" />
             <rect x="38" y="172" width="164" height="10" rx="4" fill="#DFBBB4" />
 
-            {/* Garden hedge bushes flanking the mandap */}
             <circle cx="34" cy="166" r="16" fill="#A9BF9F" fillOpacity="0.82" />
             <circle cx="20" cy="171" r="12" fill="#B9CCB0" fillOpacity="0.82" />
             <circle cx="206" cy="166" r="16" fill="#A9BF9F" fillOpacity="0.82" />
@@ -500,7 +522,6 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
             <circle cx="32" cy="162" r="3" fill="#E88AA3" />
             <circle cx="208" cy="162" r="3" fill="#E88AA3" />
 
-            {/* Curved Floral Arch & Mandap Crown */}
             <path
               d="M52 76 C52 28, 188 28, 188 76"
               stroke="#D9ACA5"
@@ -529,9 +550,11 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
               strokeWidth="2.2"
               strokeDasharray="3 4"
             />
-            <circle cx="120" cy="85" r="3" fill="#FFF7D6" opacity={0.6 + progress * 0.4} />
-            <circle cx="94" cy="81" r="2.2" fill="#FFF7D6" opacity={0.5 + progress * 0.45} />
-            <circle cx="146" cy="81" r="2.2" fill="#FFF7D6" opacity={0.5 + progress * 0.45} />
+            <g ref={mandapLightsRef} style={{ opacity: 0.55 }}>
+              <circle cx="120" cy="85" r="3" fill="#FFF7D6" />
+              <circle cx="94" cy="81" r="2.2" fill="#FFF7D6" />
+              <circle cx="146" cy="81" r="2.2" fill="#FFF7D6" />
+            </g>
           </svg>
         </div>
 

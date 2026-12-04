@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Award,
   ChevronDown,
   ChevronUp,
   Download,
   ExternalLink,
+  Flame,
   LogIn,
   LogOut,
   Mail,
@@ -25,6 +27,8 @@ import {
   isMobileDevice,
 } from '../firebase';
 import { LEGACY_BLESSINGS } from '../data/legacyBlessings';
+import { primeWebAudio } from '../utils/sound';
+import { type SentBlessingReceipt } from '../utils/lanternThemes';
 
 export interface SharedBlessing {
   id: string;
@@ -32,6 +36,8 @@ export interface SharedBlessing {
   sender?: string;
   colorIndex: number;
   createdAtMs: number;
+  heartCount?: number;
+  lastHeartAtMs?: number;
 }
 
 export interface GuestRecord {
@@ -50,7 +56,9 @@ interface ShowerOfBlessingsProps {
   currentGuestProfile: GuestRecord | null;
   user: User | null;
   authReady: boolean;
-  onSendWish: (text: string, sender: string, phone?: string) => Promise<void>;
+  onSendWish: (text: string, sender: string, phone?: string) => Promise<SentBlessingReceipt | void>;
+  onPreviewKeepsake: (blessing: SentBlessingReceipt) => void;
+  onLaunchSkyLantern: (blessing: SentBlessingReceipt) => void;
   onDeleteWish: (blessingId: string) => Promise<void>;
   onDeleteGuest: (guestId: string) => Promise<void>;
   onImportLegacyBlessings: () => Promise<void>;
@@ -75,6 +83,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   user,
   authReady,
   onSendWish,
+  onPreviewKeepsake,
+  onLaunchSkyLantern,
   onDeleteWish,
   onDeleteGuest,
   onImportLegacyBlessings,
@@ -96,6 +106,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [showNewTabHint, setShowNewTabHint] = useState(false);
   const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [nameRequiredError, setNameRequiredError] = useState(false);
+  const [lastSentBlessing, setLastSentBlessing] = useState<SentBlessingReceipt | null>(null);
 
   const isAdmin = Boolean(
     user?.emailVerified && user.email === ADMIN_EMAIL
@@ -336,6 +347,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       return;
     }
 
+    primeWebAudio();
     setNameRequiredError(false);
     setSubmitting(true);
     setStatusNote(null);
@@ -343,9 +355,13 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     setShowRedirectOption(false);
 
     try {
-      await onSendWish(cleanText, cleanSender, cleanPhone);
+      const receipt = await onSendWish(cleanText, cleanSender, cleanPhone);
       if (clearInput) {
         setWishText('');
+      }
+      if (receipt) {
+        setLastSentBlessing(receipt);
+        onLaunchSkyLantern(receipt);
       }
     } catch (err) {
       handleAuthOrSendError(err, 'wish');
@@ -604,6 +620,37 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                 <ExternalLink className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
               </a>
             )}
+          </div>
+        </div>
+      )}
+
+      {lastSentBlessing && (
+        <div className="mx-auto mt-4 max-w-lg rounded-2xl border border-[#D8B48A]/65 bg-gradient-to-b from-[#FFFDF9] to-[#FDF3E8] px-4 py-3.5 text-center shadow-2xs select-none">
+          <p className="font-serif text-base font-semibold text-[#7A1C38]">
+            Your blessing is glowing in the sky!
+          </p>
+          <p className="mt-0.5 font-sans text-xs text-[#6B4C52]">
+            Save a celebratory keepsake card or light your lantern across the night sky again.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              tabIndex={isInteractive ? 0 : -1}
+              onClick={() => onPreviewKeepsake(lastSentBlessing)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs transition-transform hover:scale-[1.02] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+            >
+              <Award className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+              <span>Preview Keepsake Card</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={isInteractive ? 0 : -1}
+              onClick={() => onLaunchSkyLantern(lastSentBlessing)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-4 py-2 text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+            >
+              <Flame className="h-3.5 w-3.5 text-[#C8783A]" aria-hidden="true" />
+              <span>Light Sky Lantern</span>
+            </button>
           </div>
         </div>
       )}

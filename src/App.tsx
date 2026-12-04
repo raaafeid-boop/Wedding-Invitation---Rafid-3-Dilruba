@@ -11,6 +11,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -34,7 +35,7 @@ import { DancePetalSwirl } from './components/DancePetalSwirl';
 import { GardenRiver } from './components/GardenRiver';
 import { HeartButton } from './components/HeartButton';
 import { NightStarfield } from './components/NightStarfield';
-import { PapercraftCharacter } from './components/PapercraftCharacter';
+import { PapercraftCharacter, type RunnerMotionSnapshot } from './components/PapercraftCharacter';
 import { Part1CornerVines } from './components/Part1CornerVines';
 import { PART1_CLOUDS, Part1GardenBackdrop } from './components/Part1GardenBackdrop';
 import { Part1InteractiveSky } from './components/Part1InteractiveSky';
@@ -43,10 +44,13 @@ import { Part2SilkDrapery } from './components/Part2SilkDrapery';
 import { ReunionConfetti } from './components/ReunionConfetti';
 import { RiverMist } from './components/RiverMist';
 import { type GuestRecord, type SharedBlessing } from './components/ShowerOfBlessings';
+import { SkyLanternLaunch, type SkyLanternLaunchRequest } from './components/SkyLanternLaunch';
+import { BlessingKeepsakeModal } from './components/BlessingKeepsakeModal';
 import { TreeBirds } from './components/TreeBirds';
 import { WeatherLayer } from './components/WeatherLayer';
 import { WeddingAnnouncement } from './components/WeddingAnnouncement';
 import { WeddingStringLights } from './components/WeddingStringLights';
+import { type SentBlessingReceipt } from './utils/lanternThemes';
 import {
   ADMIN_EMAIL,
   auth,
@@ -80,8 +84,9 @@ import {
 } from './utils/sound';
 
 const MAX_FLOATING_LANTERNS = 14;
-const PART1_MAX_VOLUME = 0.56;
-const REUNION_MAX_VOLUME = 0.72;
+const INITIAL_VOLUME = 0.3;
+const PART1_MAX_VOLUME = 1;
+const REUNION_MAX_VOLUME = 1;
 
 const HUGGING_COUPLE_SRC = `${import.meta.env.BASE_URL}assets/aistudio/cut-out-the-papercraft-couple-cutout-fro__kOB9RqzWd6gYTAGy3-QNA_PqWMST7YSL-rgJ29V5wLKQ_cover_ae5e7b09.png`;
 const PART1_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/atlasaudio-love-romantic-631207_9c8670fd.mp3`;
@@ -149,12 +154,6 @@ function computePart1TargetVolume(
   return Math.max(0, Math.min(1, baseMax * loopEnv * distanceEnv));
 }
 
-interface RunnerMotionSnapshot {
-  stridePhase: number;
-  runIntensity: number;
-  isDriftingBack: boolean;
-}
-
 interface RunnerMotionSlotProps {
   role: 'groom' | 'bride';
   motionRef: React.MutableRefObject<RunnerMotionSnapshot>;
@@ -177,24 +176,12 @@ const RunnerMotionSlot: React.FC<RunnerMotionSlotProps> = React.memo(
     onTap,
     isReflection = false,
   }) => {
-    const [, setTick] = useState(0);
-
-    useEffect(() => {
-      const listener = () => setTick((t) => (t + 1) & 0xffff);
-      const subscribers = subscribersRef.current;
-      subscribers.add(listener);
-      return () => {
-        subscribers.delete(listener);
-      };
-    }, [subscribersRef]);
-
-    const snap = motionRef.current;
     return (
       <PapercraftCharacter
         role={role}
-        stridePhase={snap.stridePhase + phaseOffset}
-        runIntensity={snap.runIntensity}
-        isDriftingBack={snap.isDriftingBack}
+        motionRef={motionRef}
+        subscribersRef={subscribersRef}
+        phaseOffset={phaseOffset}
         isReuniting={isReuniting}
         speechBubble={speechBubble}
         onTap={onTap}
@@ -206,7 +193,6 @@ const RunnerMotionSlot: React.FC<RunnerMotionSlotProps> = React.memo(
 
 export default function App() {
   const [isReuniting, setIsReuniting] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [showStringLights, setShowStringLights] = useState(false);
   const [showAnnouncementSlot, setShowAnnouncementSlot] = useState(false);
   const [showLanternsStage, setShowLanternsStage] = useState(false);
@@ -214,7 +200,11 @@ export default function App() {
   const [announcementInteractive, setAnnouncementInteractive] = useState(false);
   const [isHolding, setIsHolding] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [masterVolume, setMasterVolume] = useState(0.75);
+  const [masterVolume, setMasterVolume] = useState(INITIAL_VOLUME);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [blessingSentPopup, setBlessingSentPopup] = useState<{ key: number; text: string } | null>(
+    null
+  );
   const [lanternsVisible, setLanternsVisible] = useState(true);
   const [lightsOff, setLightsOff] = useState(false);
   const [rainConfettiKey, setRainConfettiKey] = useState(0);
@@ -244,6 +234,13 @@ export default function App() {
   const [currentGuestProfile, setCurrentGuestProfile] = useState<GuestRecord | null>(null);
   const [firestoreAsyncError, setFirestoreAsyncError] = useState<Error | null>(null);
   const [floatingBlessings, setFloatingBlessings] = useState<FloatingBlessing[]>([]);
+  const [activeKeepsake, setActiveKeepsake] = useState<SentBlessingReceipt | null>(null);
+  const [skyLaunchRequest, setSkyLaunchRequest] = useState<SkyLanternLaunchRequest | null>(null);
+  const skyLaunchCounterRef = useRef(0);
+  const lastReactionMapRef = useRef<Map<string, { heartCount: number; lastHeartAtMs: number }>>(
+    new Map()
+  );
+  const lastReactionChimeAtRef = useRef(0);
   const legacyMigrationInFlightRef = useRef(false);
   const blessingIdRef = useRef(0);
   const docNumericIdMapRef = useRef<Map<string, number>>(new Map());
@@ -255,6 +252,8 @@ export default function App() {
   const groomSpeechTimerRef = useRef<number | null>(null);
   const brideSpeechTimerRef = useRef<number | null>(null);
   const reunionNoteTimerRef = useRef<number | null>(null);
+  const blessingSentTimerRef = useRef<number | null>(null);
+  const lastBlessingChimeAtRef = useRef(0);
 
   if (firestoreAsyncError) {
     throw firestoreAsyncError;
@@ -289,6 +288,10 @@ export default function App() {
   const huggingBloomWrapRef = useRef<HTMLDivElement>(null);
   const controlsFadeRef = useRef<HTMLDivElement>(null);
   const announcementWrapRef = useRef<HTMLDivElement>(null);
+  const leftSpotAnchorRef = useRef<HTMLDivElement>(null);
+  const leftSpotBeamRef = useRef<HTMLDivElement>(null);
+  const rightSpotAnchorRef = useRef<HTMLDivElement>(null);
+  const rightSpotBeamRef = useRef<HTMLDivElement>(null);
 
   const runnerMotionRef = useRef<RunnerMotionSnapshot>({
     stridePhase: 0,
@@ -296,6 +299,8 @@ export default function App() {
     isDriftingBack: false,
   });
   const runnerSubscribersRef = useRef<Set<() => void>>(new Set());
+  const progressValueRef = useRef(0);
+  const progressSubscribersRef = useRef<Set<() => void>>(new Set());
   const lastSyncedProgressRef = useRef(0);
   const lastRunnerNotifyRef = useRef(0);
 
@@ -330,7 +335,7 @@ export default function App() {
     if (stageRef.current) observer.observe(stageRef.current);
     if (groomBoxRef.current) observer.observe(groomBoxRef.current);
     if (brideBoxRef.current) observer.observe(brideBoxRef.current);
-    window.addEventListener('resize', measure);
+    window.addEventListener('resize', measure, { passive: true });
 
     return () => {
       observer.disconnect();
@@ -338,12 +343,136 @@ export default function App() {
     };
   }, [part1SkyMounted]);
 
-  // Pre-decode the hugging illustration on mount so zero frame drops occur on cross-fade
+  // Aim twin top-corner window spotlights straight at Rafid & Dilruba across any screen size (Mobile, PC, TV)
+  const syncCornerSpotlights = useCallback(() => {
+    const leftAnchor = leftSpotAnchorRef.current;
+    const leftBeam = leftSpotBeamRef.current;
+    const rightAnchor = rightSpotAnchorRef.current;
+    const rightBeam = rightSpotBeamRef.current;
+    if (!leftAnchor || !leftBeam || !rightAnchor || !rightBeam) return;
+
+    const vw = Math.max(320, window.innerWidth);
+    const vh = Math.max(320, window.innerHeight);
+    const cornerPad = vw < 640 ? 8 : vw >= 2200 ? 20 : 12;
+    const lampBackOffset = vw < 640 ? 38 : vw >= 2200 ? 68 : 52;
+
+    const coupleRect = huggingLayerRef.current?.getBoundingClientRect();
+    const tx = coupleRect && coupleRect.width > 0 ? coupleRect.left + coupleRect.width / 2 : vw / 2;
+    const rawTy = coupleRect && coupleRect.height > 0 ? coupleRect.top + coupleRect.height * 0.66 : vh * 0.45;
+    const ty = Math.max(cornerPad + 140, Math.min(vh * 0.92, rawTy));
+
+    // Top-left window corner fixture -> couple center
+    const estAxL = cornerPad + lampBackOffset * 0.6;
+    const estAyL = cornerPad + lampBackOffset * 0.6;
+    const estThetaL = Math.atan2(Math.max(40, tx - estAxL), Math.max(120, ty - estAyL));
+    const axL = cornerPad + lampBackOffset * Math.sin(estThetaL);
+    const ayL = cornerPad + lampBackOffset * Math.cos(estThetaL);
+    const dxL = tx - axL;
+    const dyL = Math.max(100, ty - ayL);
+    const distL = Math.hypot(dxL, dyL);
+    const degL = -Math.atan2(dxL, dyL) * (180 / Math.PI);
+    const lenL = Math.round(distL * 1.24);
+    const widthL = Math.max(340, Math.round(lenL * 0.88));
+
+    leftAnchor.style.transform = `translate3d(${axL.toFixed(1)}px, ${ayL.toFixed(1)}px, 0)`;
+    leftBeam.style.left = `${(-widthL / 2).toFixed(1)}px`;
+    leftBeam.style.width = `${widthL}px`;
+    leftBeam.style.height = `${lenL}px`;
+    leftBeam.style.transform = `rotate(${degL.toFixed(2)}deg)`;
+
+    // Top-right window corner fixture -> couple center
+    const estAxR = vw - cornerPad - lampBackOffset * 0.6;
+    const estThetaR = Math.atan2(Math.max(40, estAxR - tx), Math.max(120, ty - estAyL));
+    const axR = vw - cornerPad - lampBackOffset * Math.sin(estThetaR);
+    const ayR = cornerPad + lampBackOffset * Math.cos(estThetaR);
+    const dxR = tx - axR;
+    const dyR = Math.max(100, ty - ayR);
+    const distR = Math.hypot(dxR, dyR);
+    const degR = -Math.atan2(dxR, dyR) * (180 / Math.PI);
+    const lenR = Math.round(distR * 1.24);
+    const widthR = Math.max(340, Math.round(lenR * 0.88));
+
+    rightAnchor.style.transform = `translate3d(${axR.toFixed(1)}px, ${ayR.toFixed(1)}px, 0)`;
+    rightBeam.style.left = `${(-widthR / 2).toFixed(1)}px`;
+    rightBeam.style.width = `${widthR}px`;
+    rightBeam.style.height = `${lenR}px`;
+    rightBeam.style.transform = `rotate(${degR.toFixed(2)}deg)`;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!showStringLights) return;
+    syncCornerSpotlights();
+
+    let scrollRaf = 0;
+    const onScrollOrResize = () => {
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        syncCornerSpotlights();
+      });
+    };
+
+    const observer = new ResizeObserver(onScrollOrResize);
+    if (stageRef.current) observer.observe(stageRef.current);
+    if (huggingLayerRef.current) observer.observe(huggingLayerRef.current);
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    window.addEventListener('scroll', onScrollOrResize, { passive: true });
+
+    return () => {
+      if (scrollRaf) cancelAnimationFrame(scrollRaf);
+      observer.disconnect();
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize);
+    };
+  }, [showStringLights, lightsOff, syncCornerSpotlights]);
+
+  // Prevent text selection, context menu, and copy/cut shortcuts everywhere except form inputs (Part 1 & Part 2)
   useEffect(() => {
-    const img = new Image();
-    img.src = HUGGING_COUPLE_SRC;
-    if (typeof img.decode === 'function') {
-      img.decode().catch(() => {});
+    const isEditableField = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(el && el.closest('input, textarea, [contenteditable="true"]'));
+    };
+
+    const preventNonEditable = (e: Event) => {
+      if (isEditableField(e.target)) return;
+      e.preventDefault();
+    };
+
+    const onKeyDownBlockCopy = (e: KeyboardEvent) => {
+      if (isEditableField(e.target)) return;
+      if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'a'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('selectstart', preventNonEditable);
+    document.addEventListener('copy', preventNonEditable);
+    document.addEventListener('cut', preventNonEditable);
+    document.addEventListener('contextmenu', preventNonEditable);
+    document.addEventListener('keydown', onKeyDownBlockCopy);
+
+    return () => {
+      document.removeEventListener('selectstart', preventNonEditable);
+      document.removeEventListener('copy', preventNonEditable);
+      document.removeEventListener('cut', preventNonEditable);
+      document.removeEventListener('contextmenu', preventNonEditable);
+      document.removeEventListener('keydown', onKeyDownBlockCopy);
+    };
+  }, []);
+
+  // Pre-decode all cutout character assets eagerly on mount so zero frame drops occur during movement or cross-fade
+  useEffect(() => {
+    const sources = [
+      `${import.meta.env.BASE_URL}assets/aistudio/Analysis_output_1_08831f0a.png`,
+      `${import.meta.env.BASE_URL}assets/aistudio/Analysis_output_2_f77b4a55.png`,
+      HUGGING_COUPLE_SRC,
+    ];
+    for (const src of sources) {
+      const img = new Image();
+      img.src = src;
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {});
+      }
     }
   }, []);
 
@@ -525,15 +654,22 @@ export default function App() {
     []
   );
 
-  // Preload both MP3 tracks & start Part 1 immediately on mount
+  // Connect pre-rendered <audio> elements & start Part 1 immediately on website load
   useEffect(() => {
     setWebAudioVolume(masterVolumeRef.current);
 
-    const p1 = new Audio(PART1_MUSIC_SRC);
+    const p1 = part1AudioRef.current;
+    const p2 = reunionAudioRef.current;
+    if (!p1 || !p2) return;
+
     p1.loop = true;
     p1.preload = 'auto';
-    p1.volume = 0;
-    part1AudioRef.current = p1;
+    p1.muted = false;
+    p1.volume = PART1_MAX_VOLUME * masterVolumeRef.current;
+
+    p2.loop = true;
+    p2.preload = 'auto';
+    p2.volume = 0;
 
     const onPart1TimeUpdate = () => {
       if (!part1TargetActiveRef.current || part1FadeRafRef.current !== 0) return;
@@ -548,46 +684,70 @@ export default function App() {
     };
     p1.addEventListener('timeupdate', onPart1TimeUpdate);
 
-    const p2 = new Audio(REUNION_MUSIC_SRC);
-    p2.loop = true;
-    p2.preload = 'auto';
-    p2.volume = 0;
-    reunionAudioRef.current = p2;
+    const tryAutoplayPart1 = () => {
+      if (
+        !soundEnabledRef.current ||
+        physicsRef.current.reunitedTriggered ||
+        (part1StartedRef.current && !p1.paused)
+      ) {
+        return;
+      }
 
-    // Attempt immediate autoplay right on website load
-    if (soundEnabledRef.current && !physicsRef.current.reunitedTriggered) {
       part1TargetActiveRef.current = true;
-      p1.play()
-        .then(() => {
-          part1StartedRef.current = true;
-          if (!physicsRef.current.reunitedTriggered && soundEnabledRef.current) {
-            fadeAudioElement(
-              p1,
-              part1FadeRafRef,
-              PART1_MAX_VOLUME * masterVolumeRef.current,
-              1500,
-              { easeIn: true }
-            );
-          }
-        })
-        .catch(() => {
-          // If browser blocks unmuted autoplay on mount, primeAllAudio starts immediately on first gesture/move
-          part1StartedRef.current = false;
-        });
-    }
+      p1.muted = false;
+      p1.volume = PART1_MAX_VOLUME * masterVolumeRef.current;
+      const playPromise = p1.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            part1StartedRef.current = true;
+            setAutoplayBlocked(false);
+          })
+          .catch(() => {
+            part1StartedRef.current = false;
+            setAutoplayBlocked(true);
+          });
+      }
+    };
+
+    const onCanPlay = () => {
+      if (!part1StartedRef.current || p1.paused) {
+        tryAutoplayPart1();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && (!part1StartedRef.current || p1.paused)) {
+        tryAutoplayPart1();
+      }
+    };
+
+    const onPlaying = () => {
+      part1StartedRef.current = true;
+      part1TargetActiveRef.current = true;
+      setAutoplayBlocked(false);
+    };
+
+    p1.addEventListener('playing', onPlaying);
+    p1.addEventListener('canplay', onCanPlay);
+    p1.addEventListener('canplaythrough', onCanPlay);
+    document.addEventListener('visibilitychange', onVisibility);
+    tryAutoplayPart1();
 
     return () => {
       p1.removeEventListener('timeupdate', onPart1TimeUpdate);
+      p1.removeEventListener('playing', onPlaying);
+      p1.removeEventListener('canplay', onCanPlay);
+      p1.removeEventListener('canplaythrough', onCanPlay);
+      document.removeEventListener('visibilitychange', onVisibility);
       if (part1FadeRafRef.current) cancelAnimationFrame(part1FadeRafRef.current);
       if (musicFadeRafRef.current) cancelAnimationFrame(musicFadeRafRef.current);
+      if (blessingSentTimerRef.current !== null) {
+        window.clearTimeout(blessingSentTimerRef.current);
+      }
       p1.pause();
-      p1.src = '';
-      part1AudioRef.current = null;
       p2.pause();
-      p2.src = '';
-      reunionAudioRef.current = null;
     };
-  }, [fadeAudioElement]);
+  }, []);
 
   // Fallback instant-unlock if browser blocked mount autoplay + prime Part 2 MP3 for Safari/iOS
   const primeAllAudio = useCallback(() => {
@@ -605,16 +765,17 @@ export default function App() {
       p1.loop = true;
       p1.muted = false;
       if (p1.currentTime === 0) {
-        p1.volume = 0;
+        p1.volume = Math.min(PART1_MAX_VOLUME * masterVolumeRef.current, 0.08);
       }
       p1.play()
         .then(() => {
+          setAutoplayBlocked(false);
           if (!physicsRef.current.reunitedTriggered && soundEnabledRef.current) {
             fadeAudioElement(
               p1,
               part1FadeRafRef,
               PART1_MAX_VOLUME * masterVolumeRef.current,
-              1400,
+              500,
               { easeIn: true }
             );
           }
@@ -660,14 +821,22 @@ export default function App() {
       primeAllAudio();
     };
     window.addEventListener('pointerdown', onEarlyInteraction, { capture: true, passive: true });
+    window.addEventListener('mousedown', onEarlyInteraction, { capture: true, passive: true });
+    window.addEventListener('click', onEarlyInteraction, { capture: true, passive: true });
     window.addEventListener('pointermove', onEarlyInteraction, { capture: true, passive: true });
     window.addEventListener('touchstart', onEarlyInteraction, { capture: true, passive: true });
+    window.addEventListener('touchend', onEarlyInteraction, { capture: true, passive: true });
     window.addEventListener('keydown', onEarlyInteraction, { capture: true, passive: true });
+    window.addEventListener('wheel', onEarlyInteraction, { capture: true, passive: true });
     return () => {
       window.removeEventListener('pointerdown', onEarlyInteraction, { capture: true });
+      window.removeEventListener('mousedown', onEarlyInteraction, { capture: true });
+      window.removeEventListener('click', onEarlyInteraction, { capture: true });
       window.removeEventListener('pointermove', onEarlyInteraction, { capture: true });
       window.removeEventListener('touchstart', onEarlyInteraction, { capture: true });
+      window.removeEventListener('touchend', onEarlyInteraction, { capture: true });
       window.removeEventListener('keydown', onEarlyInteraction, { capture: true });
+      window.removeEventListener('wheel', onEarlyInteraction, { capture: true });
     };
   }, [primeAllAudio]);
 
@@ -724,7 +893,7 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     primeWebAudio();
     if (!soundEnabled && masterVolumeRef.current <= 0.02) {
-      const restored = 0.75;
+      const restored = INITIAL_VOLUME;
       masterVolumeRef.current = restored;
       setMasterVolume(restored);
       setWebAudioVolume(restored);
@@ -887,8 +1056,14 @@ export default function App() {
             text?: string;
             sender?: string;
             colorIndex?: number;
+            heartCount?: number;
+            lastHeartAt?: { toMillis?: () => number } | null;
             createdAt?: { toMillis?: () => number } | null;
           };
+          const safeHeartCount =
+            typeof data.heartCount === 'number' && Number.isFinite(data.heartCount)
+              ? Math.max(0, Math.floor(data.heartCount))
+              : 0;
           return {
             id: docSnap.id,
             text: data.text ?? '',
@@ -898,6 +1073,8 @@ export default function App() {
                 ? data.colorIndex % BLESSING_COLOR_COUNT
                 : 0,
             createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : Date.now(),
+            heartCount: safeHeartCount,
+            lastHeartAtMs: data.lastHeartAt?.toMillis ? data.lastHeartAt.toMillis() : 0,
           };
         });
 
@@ -931,7 +1108,7 @@ export default function App() {
     return clearControlsHideTimer;
   }, [showAnnouncementSlot, revealControlsTemporarily, clearControlsHideTimer]);
 
-  // Sync Firestore wishes into floating multi-colored lanterns once reunited
+  // Sync Firestore wishes & live heart shimmer reactions into floating lanterns once reunited
   useEffect(() => {
     if (!showAnnouncementSlotForLanterns) {
       reunionHydratedRef.current = false;
@@ -942,27 +1119,72 @@ export default function App() {
 
     if (!reunionHydratedRef.current) {
       reunionHydratedRef.current = true;
-      sharedWishes.forEach((w) => seenDocIdsRef.current.add(w.id));
+      lastReactionMapRef.current.clear();
+      sharedWishes.forEach((w) => {
+        seenDocIdsRef.current.add(w.id);
+        lastReactionMapRef.current.set(w.id, {
+          heartCount: w.heartCount ?? 0,
+          lastHeartAtMs: w.lastHeartAtMs ?? 0,
+        });
+      });
       const initialWishes = sharedWishes.slice(0, MAX_FLOATING_LANTERNS);
 
       setFloatingBlessings(
         initialWishes.map((w, idx) => ({
           id: getStableNumericId(w.id),
+          docId: w.id,
           pulseKey: 1,
           text: w.text,
           sender: w.sender,
           colorIndex: w.colorIndex,
+          heartCount: w.heartCount ?? 0,
+          lastHeartAtMs: w.lastHeartAtMs ?? 0,
           enterDelayMs: idx * 120,
         }))
       );
       return;
     }
 
-    // Reconcile additions & deletions in real time
+    // Reconcile additions, deletions & cross-screen heart reactions in real time
     const newlyArrived = sharedWishes.filter((w) => !seenDocIdsRef.current.has(w.id));
     if (newlyArrived.length > 0) {
-      newlyArrived.forEach((w) => seenDocIdsRef.current.add(w.id));
-      playBlessingChime(soundEnabledRef.current);
+      newlyArrived.forEach((w) => {
+        seenDocIdsRef.current.add(w.id);
+        lastReactionMapRef.current.set(w.id, {
+          heartCount: w.heartCount ?? 0,
+          lastHeartAtMs: w.lastHeartAtMs ?? 0,
+        });
+      });
+      const nowMs = Date.now();
+      if (nowMs - lastBlessingChimeAtRef.current > 700) {
+        lastBlessingChimeAtRef.current = nowMs;
+        playBlessingChime(soundEnabledRef.current);
+      }
+    }
+
+    const pulsedDocIds = new Set<string>();
+    for (const w of sharedWishes) {
+      const nextCount = w.heartCount ?? 0;
+      const nextHeartAt = w.lastHeartAtMs ?? 0;
+      const prevMeta = lastReactionMapRef.current.get(w.id);
+      if (
+        prevMeta &&
+        (nextCount > prevMeta.heartCount || nextHeartAt > prevMeta.lastHeartAtMs)
+      ) {
+        pulsedDocIds.add(w.id);
+      }
+      lastReactionMapRef.current.set(w.id, {
+        heartCount: nextCount,
+        lastHeartAtMs: nextHeartAt,
+      });
+    }
+
+    if (pulsedDocIds.size > 0) {
+      const nowMs = Date.now();
+      if (nowMs - lastReactionChimeAtRef.current > 450) {
+        lastReactionChimeAtRef.current = nowMs;
+        playRomanticSparkChime(soundEnabledRef.current, Math.floor(Math.random() * 5));
+      }
     }
 
     const activeNumericIds = new Set(
@@ -973,12 +1195,22 @@ export default function App() {
       // Drop lanterns whose Firestore document was deleted
       let next = prev.filter((b) => activeNumericIds.has(b.id));
 
-      // Sync text/color if resolved
+      // Sync text/color/heartCount and trigger shimmer pulse on heart reactions
       next = next.map((b) => {
-        const match = sharedWishes.find((w) => docNumericIdMapRef.current.get(w.id) === b.id);
-        return match
-          ? { ...b, text: match.text, sender: match.sender, colorIndex: match.colorIndex }
-          : b;
+        const match = activeWishMap.get(b.docId);
+        if (!match) return b;
+        const nextCount = match.heartCount ?? 0;
+        const nextHeartAt = match.lastHeartAtMs ?? 0;
+        const shouldPulse = pulsedDocIds.has(match.id);
+        return {
+          ...b,
+          text: match.text,
+          sender: match.sender,
+          colorIndex: match.colorIndex,
+          heartCount: nextCount,
+          lastHeartAtMs: nextHeartAt,
+          pulseKey: shouldPulse ? b.pulseKey + 1 : b.pulseKey,
+        };
       });
 
       // Append brand-new wishes arriving live
@@ -989,10 +1221,13 @@ export default function App() {
             ...next,
             {
               id: numId,
+              docId: w.id,
               pulseKey: 1,
               text: w.text,
               sender: w.sender,
               colorIndex: w.colorIndex,
+              heartCount: w.heartCount ?? 0,
+              lastHeartAtMs: w.lastHeartAtMs ?? 0,
               enterDelayMs: 0,
             },
           ];
@@ -1003,10 +1238,13 @@ export default function App() {
       if (next.length === 0 && activeWishMap.size > 0) {
         return sharedWishes.slice(0, MAX_FLOATING_LANTERNS).map((w, idx) => ({
           id: getStableNumericId(w.id),
+          docId: w.id,
           pulseKey: 1,
           text: w.text,
           sender: w.sender,
           colorIndex: w.colorIndex,
+          heartCount: w.heartCount ?? 0,
+          lastHeartAtMs: w.lastHeartAtMs ?? 0,
           enterDelayMs: idx * 90,
         }));
       }
@@ -1113,7 +1351,7 @@ export default function App() {
   );
 
   const handleSendWish = useCallback(
-    async (text: string, sender: string, phone?: string) => {
+    async (text: string, sender: string, phone?: string): Promise<SentBlessingReceipt | void> => {
       const cleanSender = sender.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
       if (!cleanSender) {
         const missingSenderErr = new Error('Please enter your name before sending a blessing.') as Error & {
@@ -1161,16 +1399,36 @@ export default function App() {
 
       await upsertGuestRecord(currentUser, cleanSender, phone, true);
 
+      const colorIndex = Math.floor(Math.random() * BLESSING_COLOR_COUNT);
       const payload: Record<string, unknown> = {
         text: cleanText,
         sender: cleanSender,
-        colorIndex: Math.floor(Math.random() * BLESSING_COLOR_COUNT),
+        colorIndex,
+        heartCount: 0,
         authorId: currentUser.uid,
         createdAt: serverTimestamp(),
       };
 
       try {
-        await addDoc(collection(db, 'blessings'), payload);
+        const docRef = await addDoc(collection(db, 'blessings'), payload);
+        const nowMs = Date.now();
+        lastBlessingChimeAtRef.current = nowMs;
+        playBlessingChime(soundEnabledRef.current);
+        setBlessingSentPopup({ key: nowMs, text: 'Blessing sent!' });
+        if (blessingSentTimerRef.current !== null) {
+          window.clearTimeout(blessingSentTimerRef.current);
+        }
+        blessingSentTimerRef.current = window.setTimeout(() => {
+          setBlessingSentPopup(null);
+          blessingSentTimerRef.current = null;
+        }, 2000);
+        return {
+          id: docRef.id,
+          text: cleanText,
+          sender: cleanSender,
+          colorIndex,
+          createdAtMs: nowMs,
+        };
       } catch (error) {
         try {
           handleFirestoreError(error, OperationType.CREATE, 'blessings');
@@ -1183,6 +1441,71 @@ export default function App() {
     },
     [upsertGuestRecord]
   );
+
+  const handleReactToBlessing = useCallback(async (blessingDocId: string) => {
+    let currentUser = auth.currentUser;
+    if (!currentUser) {
+      if (isInAppBrowser()) {
+        const inAppErr = new Error('In-app browser blocks sign-in.') as Error & { code?: string };
+        inAppErr.code = 'auth/in-app-browser';
+        throw inAppErr;
+      }
+      currentUser = await signInWithGoogle();
+    }
+
+    if (!currentUser.emailVerified) {
+      const unverifiedErr = new Error('Verified email required.') as Error & { code?: string };
+      unverifiedErr.code = 'auth/email-unverified';
+      throw unverifiedErr;
+    }
+
+    const path = `blessings/${blessingDocId}`;
+    const blessingRef = doc(db, 'blessings', blessingDocId);
+
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(blessingRef);
+        if (!snap.exists()) {
+          throw new Error('Blessing lantern is no longer available.');
+        }
+        const data = snap.data() as { heartCount?: unknown };
+        const currentCount =
+          typeof data.heartCount === 'number' &&
+          Number.isInteger(data.heartCount) &&
+          data.heartCount >= 0
+            ? data.heartCount
+            : 0;
+        transaction.update(blessingRef, {
+          heartCount: currentCount + 1,
+          lastHeartAt: serverTimestamp(),
+        });
+      });
+
+      primeWebAudio();
+      playRomanticSparkChime(soundEnabledRef.current, Math.floor(Math.random() * 5));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }, []);
+
+  const handleLaunchSkyLantern = useCallback((blessing: SentBlessingReceipt) => {
+    primeWebAudio();
+    playBlessingChime(soundEnabledRef.current);
+    const launchId = ++skyLaunchCounterRef.current;
+    setSkyLaunchRequest({ launchId, blessing });
+  }, []);
+
+  const handleCompleteSkyLantern = useCallback(() => {
+    setSkyLaunchRequest(null);
+  }, []);
+
+  const handlePreviewKeepsake = useCallback((blessing: SentBlessingReceipt) => {
+    setActiveKeepsake(blessing);
+  }, []);
+
+  const handleCloseKeepsake = useCallback(() => {
+    setActiveKeepsake(null);
+  }, []);
 
   const handleDeleteWish = useCallback(async (blessingId: string) => {
     const path = `blessings/${blessingId}`;
@@ -1566,7 +1889,8 @@ export default function App() {
       st.announcementInteractiveShown = true;
 
       setIsReuniting(true);
-      setProgress(1);
+      progressValueRef.current = 1;
+      progressSubscribersRef.current.forEach((fn) => fn());
       setShowStringLights(true);
       setShowAnnouncementSlot(true);
       setShowLanternsStage(true);
@@ -1790,14 +2114,15 @@ export default function App() {
         notifyRunners();
       }
 
-      // Quantize progress prop updates so environment layers animate smoothly with ~90% fewer App re-renders
+      // Quantize imperative progress subscribers cleanly with zero App React re-renders
       if (
         Math.abs(st.progress - lastSyncedProgressRef.current) >= 0.004 ||
         (st.progress === 0 && lastSyncedProgressRef.current !== 0) ||
         (st.progress >= 0.992 && lastSyncedProgressRef.current < 0.992)
       ) {
         lastSyncedProgressRef.current = st.progress;
-        setProgress(st.progress);
+        progressValueRef.current = st.progress;
+        progressSubscribersRef.current.forEach((fn) => fn());
       }
 
       const p1 = part1AudioRef.current;
@@ -2004,8 +2329,9 @@ export default function App() {
     setIsReuniting(false);
     setRiverHintVisible(true);
     scheduleRiverHintHide(3800);
-    setProgress(0);
+    progressValueRef.current = 0;
     lastSyncedProgressRef.current = 0;
+    progressSubscribersRef.current.forEach((fn) => fn());
     lastRunnerNotifyRef.current = 0;
     runnerMotionRef.current = {
       stridePhase: 0,
@@ -2021,13 +2347,17 @@ export default function App() {
     setIsHolding(false);
     reunionHydratedRef.current = false;
     seenDocIdsRef.current.clear();
+    lastReactionMapRef.current.clear();
     setFloatingBlessings([]);
+    setActiveKeepsake(null);
+    setSkyLaunchRequest(null);
     setRunSessionId((id) => id + 1);
     applyReunionVisuals(0, 0, 0);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [fadeAudioElement, applyReunionVisuals, scheduleRiverHintHide]);
 
   // Initial Part 1 GPU-composited horizontal travel distances (edges -> center meeting point)
+  const initialProg = progressValueRef.current;
   const groomMaxTravel = Math.max(
     0,
     layoutMetrics.stageWidth / 2 - layoutMetrics.groomWidth * 0.85
@@ -2036,17 +2366,17 @@ export default function App() {
     0,
     layoutMetrics.stageWidth / 2 - layoutMetrics.brideWidth * 0.85
   );
-  const groomX = progress * groomMaxTravel;
-  const brideX = -progress * brideMaxTravel;
-  const part1Aura = clamp01(Math.max(0.2, progress * 0.65));
+  const groomX = initialProg * groomMaxTravel;
+  const brideX = -initialProg * brideMaxTravel;
+  const part1Aura = clamp01(Math.max(0.2, initialProg * 0.65));
 
   return (
-    <div className="relative min-h-screen w-full overflow-x-clip bg-[radial-gradient(ellipse_at_50%_38%,#F5EFF8_0%,#FAF0EA_56%,#F2E1DF_100%)]">
+    <div className="relative min-h-[100dvh] w-full overflow-x-clip bg-[radial-gradient(ellipse_at_50%_38%,#F5EFF8_0%,#FAF0EA_56%,#F2E1DF_100%)]">
       {/* Dynamic Sky Warmth (twilight/dawn lavender-ivory at 0% -> golden-hour rose & amber at 100%) */}
       <div
         ref={part1WarmthBgRef}
         aria-hidden="true"
-        style={{ opacity: isReuniting ? undefined : progress }}
+        style={{ opacity: isReuniting ? undefined : initialProg }}
         className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_50%_42%,#FFF8EC_0%,#FDE8DA_52%,#F6D4CA_100%)] will-change-[opacity]"
       />
 
@@ -2066,7 +2396,7 @@ export default function App() {
           opacity: isReuniting ? undefined : 0.55,
           transform: isReuniting ? undefined : 'translate3d(-50%, -50%, 0) scale(0.85)',
         }}
-        className="pointer-events-none fixed left-1/2 top-1/2 h-[clamp(480px,60vw,1200px)] w-[clamp(480px,60vw,1200px)] will-change-[opacity,transform]"
+        className="pointer-events-none fixed left-1/2 top-1/2 h-[clamp(420px,60vw,1200px)] w-[clamp(420px,60vw,1200px)] will-change-[opacity,transform]"
       >
         <div
           className={`h-full w-full bg-[radial-gradient(closest-side,rgba(255,228,206,0.72)_0%,rgba(255,228,206,0.34)_40%,rgba(255,228,206,0.1)_72%,transparent_100%)] transition-opacity duration-700 ${
@@ -2084,7 +2414,8 @@ export default function App() {
             className="pointer-events-none fixed inset-0 z-[4] will-change-[opacity]"
           >
             <Part1GardenBackdrop
-              progress={progress}
+              progressRef={progressValueRef}
+              progressSubscribersRef={progressSubscribersRef}
               opacity={1}
               cloudPuff={cloudPuff}
               treeRustle={treeRustle}
@@ -2096,16 +2427,19 @@ export default function App() {
           >
             <GardenRiver
               opacity={1}
-              progress={progress}
+              progressRef={progressValueRef}
               lilySignal={lilySignal}
               onBoatTap={() => {
                 primeAllAudio();
                 playRomanticSparkChime(soundEnabledRef.current, Math.floor(Math.random() * 5));
               }}
             />
-            <RiverMist progress={progress} />
+            <RiverMist
+              progressRef={progressValueRef}
+              progressSubscribersRef={progressSubscribersRef}
+            />
 
-            {/* Realistic GPU-Blurred Faint Water Reflection of Running Couple on River Surface */}
+            {/* Soft Water Reflection of Running Couple on River Surface */}
             <div
               aria-hidden="true"
               style={{
@@ -2114,7 +2448,7 @@ export default function App() {
                 WebkitMaskImage:
                   'linear-gradient(to bottom, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.42) 40%, rgba(0,0,0,0.07) 75%, transparent 100%)',
               }}
-              className="pointer-events-none absolute inset-x-0 top-[clamp(18px,2.8vh,48px)] bottom-0 z-[7] mx-auto w-full max-w-[var(--stage-w)] overflow-hidden"
+              className="pointer-events-none absolute inset-x-0 top-[clamp(16px,2.8dvh,48px)] bottom-0 z-[7] mx-auto w-full max-w-[var(--stage-w)] overflow-hidden"
             >
               <div
                 ref={groomReflBoxRef}
@@ -2125,7 +2459,7 @@ export default function App() {
                 }}
               >
                 <div className="mt-2 -translate-y-full sm:mt-2.5 md:mt-3">
-                  <div className="animate-water-reflection origin-bottom opacity-[0.22] blur-[5px] sm:blur-[6px] saturate-75 brightness-95">
+                  <div className="animate-water-reflection origin-bottom opacity-[0.19] blur-[1.5px] saturate-75 brightness-95">
                     <RunnerMotionSlot
                       role="groom"
                       motionRef={runnerMotionRef}
@@ -2146,7 +2480,7 @@ export default function App() {
                 }}
               >
                 <div className="mt-2 -translate-y-full sm:mt-2.5 md:mt-3">
-                  <div className="animate-water-reflection origin-bottom opacity-[0.22] blur-[5px] sm:blur-[6px] saturate-75 brightness-95">
+                  <div className="animate-water-reflection origin-bottom opacity-[0.19] blur-[1.5px] saturate-75 brightness-95">
                     <RunnerMotionSlot
                       role="bride"
                       motionRef={runnerMotionRef}
@@ -2354,7 +2688,7 @@ export default function App() {
 
       {/* Autonomous Flowy Wind & Flower Petals Layer (no manual toggle) */}
       <WeatherLayer
-        progress={progress}
+        progressRef={progressValueRef}
         isReuniting={isReuniting}
         lightsOff={lightsOff}
       />
@@ -2383,6 +2717,7 @@ export default function App() {
           visible={lanternsVisible}
           lightsOff={lightsOff}
           onTouchLantern={handleTouchLantern}
+          onReactLantern={handleReactToBlessing}
         />
       )}
       {showStringLights && (
@@ -2402,6 +2737,167 @@ export default function App() {
               lightsOff={lightsOff}
               onTouchFixture={handleSparkItem}
             />
+          </div>
+          {/* Twin Realistic Stage Spotlights Mounted at Exact Top Opposite Corners of Window (active in Lights Off mode) */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none fixed inset-0 z-[19] overflow-hidden transition-opacity duration-700 ${
+              lightsOff ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            {/* Top-Left Window Corner Spotlight Fixture + Soft Volumetric Beam */}
+            <div ref={leftSpotAnchorRef} className="pointer-events-none fixed left-0 top-0">
+              <div
+                ref={leftSpotBeamRef}
+                style={{ transformOrigin: '50% 0%' }}
+                className="pointer-events-none absolute top-0 will-change-transform"
+              >
+                <svg
+                  viewBox="0 0 64 76"
+                  className="pointer-events-none absolute left-1/2 top-0 z-10 h-12 w-10 sm:h-16 sm:w-14 2xl:h-20 2xl:w-18 -translate-x-1/2 -translate-y-[84%]"
+                >
+                  <defs>
+                    <linearGradient id="spotBodyLeft" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#140F13" />
+                      <stop offset="32%" stopColor="#3B2E36" />
+                      <stop offset="68%" stopColor="#261D22" />
+                      <stop offset="100%" stopColor="#0E0A0D" />
+                    </linearGradient>
+                    <radialGradient id="spotLensLeft" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stopColor="#FFFDF8" />
+                      <stop offset="55%" stopColor="#FFE9BC" />
+                      <stop offset="100%" stopColor="#E6B26B" />
+                    </radialGradient>
+                  </defs>
+                  <rect x="29" y="2" width="6" height="8" rx="1.5" fill="#2A2025" />
+                  <path
+                    d="M14 34 L14 16 Q14 10 20 10 L44 10 Q50 10 50 16 L50 34"
+                    fill="none"
+                    stroke="#463840"
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="14" cy="34" r="3" fill="#6D5763" />
+                  <circle cx="50" cy="34" r="3" fill="#6D5763" />
+                  <path d="M21 15 L43 15 L47 54 L17 54 Z" fill="url(#spotBodyLeft)" stroke="#4C3B44" strokeWidth="1" />
+                  <line x1="20" y1="22" x2="44" y2="22" stroke="#130D11" strokeWidth="1.6" />
+                  <line x1="19.5" y1="27" x2="44.5" y2="27" stroke="#130D11" strokeWidth="1.6" />
+                  <line x1="19" y1="32" x2="45" y2="32" stroke="#130D11" strokeWidth="1.6" />
+                  <path d="M16 53 L48 53 L53 66 L11 66 Z" fill="#171115" stroke="#524049" strokeWidth="1" />
+                  <ellipse cx="32" cy="65.5" rx="17.5" ry="4.5" fill="url(#spotLensLeft)" />
+                </svg>
+
+                <div
+                  className="pointer-events-none absolute inset-0 mix-blend-screen"
+                  style={{
+                    maskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 32%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.36) 90%, transparent 100%)',
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 32%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.36) 90%, transparent 100%)',
+                  }}
+                >
+                  <div className="absolute left-1/2 top-0 h-14 w-14 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,254,248,0.95)_0%,rgba(255,236,196,0.45)_38%,transparent_72%)] blur-sm" />
+                  <div
+                    className="absolute inset-0 blur-2xl"
+                    style={{
+                      background:
+                        'conic-gradient(from 162deg at 50% 0%, transparent 0deg, rgba(255,222,175,0.2) 10deg, rgba(255,236,198,0.34) 18deg, rgba(255,222,175,0.2) 26deg, transparent 36deg)',
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0 blur-md"
+                    style={{
+                      background:
+                        'conic-gradient(from 168deg at 50% 0%, transparent 0deg, rgba(255,235,198,0.24) 6deg, rgba(255,248,230,0.44) 12deg, rgba(255,235,198,0.24) 18deg, transparent 24deg)',
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0 blur-sm"
+                    style={{
+                      background:
+                        'conic-gradient(from 173deg at 50% 0%, transparent 0deg, rgba(255,248,230,0.32) 3.5deg, rgba(255,254,248,0.6) 7deg, rgba(255,248,230,0.32) 10.5deg, transparent 14deg)',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Top-Right Window Corner Spotlight Fixture + Soft Volumetric Beam */}
+            <div ref={rightSpotAnchorRef} className="pointer-events-none fixed left-0 top-0">
+              <div
+                ref={rightSpotBeamRef}
+                style={{ transformOrigin: '50% 0%' }}
+                className="pointer-events-none absolute top-0 will-change-transform"
+              >
+                <svg
+                  viewBox="0 0 64 76"
+                  className="pointer-events-none absolute left-1/2 top-0 z-10 h-12 w-10 sm:h-16 sm:w-14 2xl:h-20 2xl:w-18 -translate-x-1/2 -translate-y-[84%]"
+                >
+                  <defs>
+                    <linearGradient id="spotBodyRight" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#0E0A0D" />
+                      <stop offset="32%" stopColor="#261D22" />
+                      <stop offset="68%" stopColor="#3B2E36" />
+                      <stop offset="100%" stopColor="#140F13" />
+                    </linearGradient>
+                    <radialGradient id="spotLensRight" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stopColor="#FFFDF8" />
+                      <stop offset="55%" stopColor="#FFE9BC" />
+                      <stop offset="100%" stopColor="#E6B26B" />
+                    </radialGradient>
+                  </defs>
+                  <rect x="29" y="2" width="6" height="8" rx="1.5" fill="#2A2025" />
+                  <path
+                    d="M14 34 L14 16 Q14 10 20 10 L44 10 Q50 10 50 16 L50 34"
+                    fill="none"
+                    stroke="#463840"
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="14" cy="34" r="3" fill="#6D5763" />
+                  <circle cx="50" cy="34" r="3" fill="#6D5763" />
+                  <path d="M21 15 L43 15 L47 54 L17 54 Z" fill="url(#spotBodyRight)" stroke="#4C3B44" strokeWidth="1" />
+                  <line x1="20" y1="22" x2="44" y2="22" stroke="#130D11" strokeWidth="1.6" />
+                  <line x1="19.5" y1="27" x2="44.5" y2="27" stroke="#130D11" strokeWidth="1.6" />
+                  <line x1="19" y1="32" x2="45" y2="32" stroke="#130D11" strokeWidth="1.6" />
+                  <path d="M16 53 L48 53 L53 66 L11 66 Z" fill="#171115" stroke="#524049" strokeWidth="1" />
+                  <ellipse cx="32" cy="65.5" rx="17.5" ry="4.5" fill="url(#spotLensRight)" />
+                </svg>
+
+                <div
+                  className="pointer-events-none absolute inset-0 mix-blend-screen"
+                  style={{
+                    maskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 32%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.36) 90%, transparent 100%)',
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 32%, rgba(0,0,0,0.88) 72%, rgba(0,0,0,0.36) 90%, transparent 100%)',
+                  }}
+                >
+                  <div className="absolute left-1/2 top-0 h-14 w-14 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,254,248,0.95)_0%,rgba(255,236,196,0.45)_38%,transparent_72%)] blur-sm" />
+                  <div
+                    className="absolute inset-0 blur-2xl"
+                    style={{
+                      background:
+                        'conic-gradient(from 162deg at 50% 0%, transparent 0deg, rgba(255,222,175,0.2) 10deg, rgba(255,236,198,0.34) 18deg, rgba(255,222,175,0.2) 26deg, transparent 36deg)',
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0 blur-md"
+                    style={{
+                      background:
+                        'conic-gradient(from 168deg at 50% 0%, transparent 0deg, rgba(255,235,198,0.24) 6deg, rgba(255,248,230,0.44) 12deg, rgba(255,235,198,0.24) 18deg, transparent 24deg)',
+                    }}
+                  />
+                  <div
+                    className="absolute inset-0 blur-sm"
+                    style={{
+                      background:
+                        'conic-gradient(from 173deg at 50% 0%, transparent 0deg, rgba(255,248,230,0.32) 3.5deg, rgba(255,254,248,0.6) 7deg, rgba(255,248,230,0.32) 10.5deg, transparent 14deg)',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </>
       )}
@@ -2442,15 +2938,25 @@ export default function App() {
             scheduleControlsHide();
           }
         }}
-        className="fixed right-0 top-0 z-40 flex min-h-[52px] min-w-[148px] items-start justify-end pt-2 pr-2 pb-4 pl-4 sm:min-h-[60px] sm:min-w-[180px] sm:pt-4 sm:pr-4 sm:pb-6 sm:pl-10"
+        className="fixed right-0 top-0 z-40 flex min-h-[52px] min-w-[148px] items-start justify-end pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-4 pl-4 sm:min-h-[60px] sm:min-w-[180px] sm:pt-4 sm:pr-4 sm:pb-6 sm:pl-10"
       >
         <div
           className={`flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-end gap-1.5 sm:gap-2 transition-all duration-500 ease-out will-change-[opacity,transform] ${
-            controlsVisible
+            controlsVisible || (autoplayBlocked && soundEnabled && !isReuniting)
               ? 'pointer-events-auto translate-y-0 opacity-100'
               : 'pointer-events-none -translate-y-1.5 opacity-0'
           }`}
         >
+          {autoplayBlocked && soundEnabled && !isReuniting && (
+            <button
+              type="button"
+              onClick={() => primeAllAudio()}
+              className="inline-flex h-9 sm:h-10 cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white/95 px-3 text-[11px] sm:text-xs font-medium text-[#7A1C38] shadow-xs backdrop-blur-xs transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+            >
+              <Volume2 className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+              <span>Play music</span>
+            </button>
+          )}
           {showAnnouncementSlot && (
             <>
               <button
@@ -2554,7 +3060,7 @@ export default function App() {
       </div>
 
       {/* Main Centered Invitation Canvas (constant top spacing & stage box eliminates Part 1 -> Part 2 layout reflow) */}
-      <main className="pointer-events-none relative z-20 mx-auto flex min-h-screen w-full max-w-[var(--stage-w)] flex-col items-center justify-start px-3 pt-12 pb-8 sm:px-6 sm:pt-16 md:pt-20 2xl:pt-24">
+      <main className="pointer-events-none relative z-20 mx-auto flex min-h-[100dvh] w-full max-w-[var(--stage-w)] flex-col items-center justify-start px-3 pt-12 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-16 md:pt-20 2xl:pt-24">
         {/* Interactive Stage + Controls */}
         <section
           aria-label="Interactive couple reunion stage"
@@ -2567,8 +3073,8 @@ export default function App() {
           onPointerUp={handlePressEnd}
           onPointerCancel={handlePressEnd}
           style={{ touchAction: !isReuniting ? 'manipulation' : 'auto' }}
-          className={`relative mt-1 sm:mt-2 flex w-full flex-col items-center justify-center ${
-            !isReuniting ? 'pointer-events-auto cursor-pointer select-none' : 'pointer-events-none select-auto'
+          className={`relative mt-1 sm:mt-2 flex w-full flex-col items-center justify-center select-none ${
+            !isReuniting ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
           }`}
         >
           {/* Part 1 Header Title & Subtitle in upper sky above bridge & couple (pure GPU opacity/transform fade-out, unmounts once faded) */}
@@ -2576,19 +3082,19 @@ export default function App() {
             <header
               ref={headerWrapRef}
               data-lantern-avoid="true"
-              className="pointer-events-auto fixed inset-x-0 top-11 sm:top-14 md:top-16 2xl:top-20 z-20 mx-auto flex w-full max-w-2xl xl:max-w-3xl 2xl:max-w-4xl flex-col items-center px-4 text-center will-change-[opacity,transform]"
+              className="part1-header pointer-events-auto fixed inset-x-0 top-11 sm:top-14 md:top-16 2xl:top-20 z-20 mx-auto flex w-full max-w-2xl xl:max-w-3xl 2xl:max-w-4xl flex-col items-center px-4 text-center will-change-[opacity,transform]"
             >
-              <h1 className="font-serif text-[clamp(1.85rem,4.2vw,4.75rem)] leading-[1.1] font-semibold tracking-tight text-balance text-[#7A1C38] drop-shadow-[0_2px_10px_rgba(255,255,255,0.8)]">
+              <h1 className="font-serif text-[clamp(1.7rem,4.2vw,4.75rem)] leading-[1.1] font-semibold tracking-tight text-balance text-[#7A1C38] drop-shadow-[0_2px_10px_rgba(255,255,255,0.8)]">
                 Our Journey to Forever
               </h1>
 
-              <div className="mx-auto mt-2 sm:mt-3 2xl:mt-4 flex items-center justify-center gap-2.5 sm:gap-3" aria-hidden="true">
+              <div className="mx-auto mt-1.5 sm:mt-3 2xl:mt-4 flex items-center justify-center gap-2.5 sm:gap-3" aria-hidden="true">
                 <span className="h-px w-12 sm:w-28 2xl:w-36 bg-gradient-to-r from-transparent to-[#A6264B]/60" />
                 <Heart className="h-3.5 w-3.5 2xl:h-4.5 2xl:w-4.5 fill-[#A6264B] text-[#A6264B]" />
                 <span className="h-px w-12 sm:w-28 2xl:w-36 bg-gradient-to-l from-transparent to-[#A6264B]/60" />
               </div>
 
-              <p className="mt-2 sm:mt-3 font-serif text-[clamp(0.95rem,1.65vw,1.85rem)] leading-snug italic font-medium text-balance text-[#6B3B45]">
+              <p className="mt-1.5 sm:mt-3 font-serif text-[clamp(0.9rem,1.65vw,1.85rem)] leading-snug italic font-medium text-balance text-[#6B3B45]">
                 Two hearts. Two journeys. One beautiful forever.
               </p>
             </header>
@@ -2598,7 +3104,7 @@ export default function App() {
           {part1SkyMounted && (
             <div
               ref={part1StageRef}
-              className={`fixed inset-x-0 bottom-[calc(var(--river-h)*0.695)] z-20 mx-auto h-[clamp(210px,36vh,620px)] w-full max-w-[var(--stage-w)] select-none ${
+              className={`fixed inset-x-0 bottom-[calc(var(--river-h)*0.695)] z-20 mx-auto h-[clamp(160px,36dvh,640px)] w-full max-w-[var(--stage-w)] select-none ${
                 !isReuniting ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
               }`}
             >
@@ -2617,7 +3123,10 @@ export default function App() {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 z-[10] will-change-[opacity]"
               >
-                <BridgeFloralArch progress={progress} />
+                <BridgeFloralArch
+                  progressRef={progressValueRef}
+                  progressSubscribersRef={progressSubscribersRef}
+                />
               </div>
 
               {/* Layer 2 (z-[11], on plank walkway behind couple's feet): Blooming Path */}
@@ -2626,7 +3135,11 @@ export default function App() {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 bottom-0 z-[11] will-change-[opacity]"
               >
-                <BloomingPath progress={progress} fadeOutOpacity={1} />
+                <BloomingPath
+                  progressRef={progressValueRef}
+                  progressSubscribersRef={progressSubscribersRef}
+                  fadeOutOpacity={1}
+                />
               </div>
 
               {/* GROOM (Left -> Center, behind bridge front rail, feet resting right on bridge walkway) */}
@@ -2684,7 +3197,7 @@ export default function App() {
           {/* Unified Part 2 Center Stage: Spotlights, Names, Heart Aura & Hugging Couple */}
           <div
             ref={stageRef}
-            className="relative mx-auto h-[clamp(330px,54vh,740px)] w-full max-w-[var(--stage-w)]"
+            className="relative mx-auto h-[clamp(260px,54dvh,780px)] w-full max-w-[var(--stage-w)]"
           >
 
             {/* Center Glowing Heart & Warm Aura (100% rAF lerped, fades off when Lights Off) */}
@@ -2783,182 +3296,17 @@ export default function App() {
               }
             >
               <div className="relative flex flex-col items-center">
-                {/* Twin Realistic Stage Spotlights with Physical Lamp Bodies (active in Lights Off mode) */}
+                {/* Overlapping Stage Floor Light Hot Spots directly beneath Couple's Feet (active in Lights Off mode) */}
                 <div
                   aria-hidden="true"
                   className={`pointer-events-none absolute inset-x-0 bottom-0 z-0 flex justify-center transition-opacity duration-700 ${
                     lightsOff ? 'opacity-100' : 'opacity-0'
                   }`}
                 >
-                  {/* Top-Left Theatrical Spotlight Fixture + Volumetric Beam (mounted at/above crest height, clear of text) */}
-                  <div
-                    style={{
-                      transform: 'translateX(-50%) rotate(calc(-1 * var(--spot-angle)))',
-                      transformOrigin: '50% 91%',
-                    }}
-                    className="pointer-events-none absolute bottom-4 sm:bottom-5 md:bottom-6 2xl:bottom-8 left-1/2 h-[clamp(320px,58vh,820px)] w-[clamp(250px,34vw,680px)] [--spot-angle:24deg] sm:[--spot-angle:32deg] md:[--spot-angle:34deg]"
-                  >
-                    {/* Physical Theatrical Spotlight Housing ("Body") */}
-                    <svg
-                      viewBox="0 0 64 76"
-                      className="pointer-events-none absolute left-1/2 top-0 z-10 h-12 w-10 sm:h-16 sm:w-14 2xl:h-20 2xl:w-18 -translate-x-1/2 -translate-y-[84%] drop-shadow-[0_6px_14px_rgba(0,0,0,0.8)]"
-                    >
-                      <defs>
-                        <linearGradient id="spotBodyLeft" x1="0%" y1="0%" x2="100%" y2="0%">
-                          <stop offset="0%" stopColor="#140F13" />
-                          <stop offset="32%" stopColor="#3B2E36" />
-                          <stop offset="68%" stopColor="#261D22" />
-                          <stop offset="100%" stopColor="#0E0A0D" />
-                        </linearGradient>
-                        <radialGradient id="spotLensLeft" cx="50%" cy="50%" r="50%">
-                          <stop offset="0%" stopColor="#FFFDF8" />
-                          <stop offset="55%" stopColor="#FFE9BC" />
-                          <stop offset="100%" stopColor="#E6B26B" />
-                        </radialGradient>
-                      </defs>
-                      {/* Mounting clamp & yoke bracket */}
-                      <rect x="29" y="2" width="6" height="8" rx="1.5" fill="#2A2025" />
-                      <path
-                        d="M14 34 L14 16 Q14 10 20 10 L44 10 Q50 10 50 16 L50 34"
-                        fill="none"
-                        stroke="#463840"
-                        strokeWidth="3.5"
-                        strokeLinecap="round"
-                      />
-                      <circle cx="14" cy="34" r="3" fill="#6D5763" />
-                      <circle cx="50" cy="34" r="3" fill="#6D5763" />
-                      {/* Cylindrical lamp barrel & cooling ribs */}
-                      <path d="M21 15 L43 15 L47 54 L17 54 Z" fill="url(#spotBodyLeft)" stroke="#4C3B44" strokeWidth="1" />
-                      <line x1="20" y1="22" x2="44" y2="22" stroke="#130D11" strokeWidth="1.6" />
-                      <line x1="19.5" y1="27" x2="44.5" y2="27" stroke="#130D11" strokeWidth="1.6" />
-                      <line x1="19" y1="32" x2="45" y2="32" stroke="#130D11" strokeWidth="1.6" />
-                      {/* Flared front snoot & glowing Fresnel lens */}
-                      <path d="M16 53 L48 53 L53 66 L11 66 Z" fill="#171115" stroke="#524049" strokeWidth="1" />
-                      <ellipse cx="32" cy="65.5" rx="17.5" ry="4.5" fill="url(#spotLensLeft)" />
-                    </svg>
-
-                    {/* Soft Feathered Volumetric Light Cone (focused beam down to couple) */}
-                    <div
-                      className="pointer-events-none absolute inset-0 mix-blend-screen"
-                      style={{
-                        maskImage:
-                          'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 28%, rgba(0,0,0,0.9) 72%, rgba(0,0,0,0.4) 90%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 28%, rgba(0,0,0,0.9) 72%, rgba(0,0,0,0.4) 90%, transparent 100%)',
-                      }}
-                    >
-                      <div className="absolute left-1/2 top-0 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,254,248,0.95)_0%,rgba(255,236,196,0.5)_38%,transparent_74%)] blur-xs" />
-                      <div
-                        className="absolute inset-0 blur-2xl"
-                        style={{
-                          background:
-                            'conic-gradient(from 164deg at 50% 0%, transparent 0deg, rgba(255,222,175,0.04) 5deg, rgba(255,235,198,0.16) 11deg, rgba(255,247,225,0.22) 16deg, rgba(255,235,198,0.16) 21deg, rgba(255,222,175,0.04) 27deg, transparent 32deg)',
-                        }}
-                      />
-                      <div
-                        className="absolute inset-0 blur-md"
-                        style={{
-                          background:
-                            'conic-gradient(from 168deg at 50% 0%, transparent 0deg, rgba(255,244,218,0.05) 4deg, rgba(255,248,230,0.24) 8.5deg, rgba(255,253,245,0.36) 12deg, rgba(255,248,230,0.24) 15.5deg, rgba(255,244,218,0.05) 20deg, transparent 24deg)',
-                        }}
-                      />
-                      <div
-                        className="absolute inset-0 blur-sm"
-                        style={{
-                          background:
-                            'conic-gradient(from 174deg at 50% 0%, transparent 0deg, rgba(255,252,240,0.14) 3deg, rgba(255,254,248,0.32) 6deg, rgba(255,252,240,0.14) 9deg, transparent 12deg)',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Top-Right Theatrical Spotlight Fixture + Volumetric Beam (mounted at/above crest height, clear of text) */}
-                  <div
-                    style={{
-                      transform: 'translateX(-50%) rotate(var(--spot-angle))',
-                      transformOrigin: '50% 91%',
-                    }}
-                    className="pointer-events-none absolute bottom-4 sm:bottom-5 md:bottom-6 2xl:bottom-8 left-1/2 h-[clamp(320px,58vh,820px)] w-[clamp(250px,34vw,680px)] [--spot-angle:24deg] sm:[--spot-angle:32deg] md:[--spot-angle:34deg]"
-                  >
-                    {/* Physical Theatrical Spotlight Housing ("Body") */}
-                    <svg
-                      viewBox="0 0 64 76"
-                      className="pointer-events-none absolute left-1/2 top-0 z-10 h-12 w-10 sm:h-16 sm:w-14 2xl:h-20 2xl:w-18 -translate-x-1/2 -translate-y-[84%] drop-shadow-[0_6px_14px_rgba(0,0,0,0.8)]"
-                    >
-                      <defs>
-                        <linearGradient id="spotBodyRight" x1="0%" y1="0%" x2="100%" y2="0%">
-                          <stop offset="0%" stopColor="#0E0A0D" />
-                          <stop offset="32%" stopColor="#261D22" />
-                          <stop offset="68%" stopColor="#3B2E36" />
-                          <stop offset="100%" stopColor="#140F13" />
-                        </linearGradient>
-                        <radialGradient id="spotLensRight" cx="50%" cy="50%" r="50%">
-                          <stop offset="0%" stopColor="#FFFDF8" />
-                          <stop offset="55%" stopColor="#FFE9BC" />
-                          <stop offset="100%" stopColor="#E6B26B" />
-                        </radialGradient>
-                      </defs>
-                      {/* Mounting clamp & yoke bracket */}
-                      <rect x="29" y="2" width="6" height="8" rx="1.5" fill="#2A2025" />
-                      <path
-                        d="M14 34 L14 16 Q14 10 20 10 L44 10 Q50 10 50 16 L50 34"
-                        fill="none"
-                        stroke="#463840"
-                        strokeWidth="3.5"
-                        strokeLinecap="round"
-                      />
-                      <circle cx="14" cy="34" r="3" fill="#6D5763" />
-                      <circle cx="50" cy="34" r="3" fill="#6D5763" />
-                      {/* Cylindrical lamp barrel & cooling ribs */}
-                      <path d="M21 15 L43 15 L47 54 L17 54 Z" fill="url(#spotBodyRight)" stroke="#4C3B44" strokeWidth="1" />
-                      <line x1="20" y1="22" x2="44" y2="22" stroke="#130D11" strokeWidth="1.6" />
-                      <line x1="19.5" y1="27" x2="44.5" y2="27" stroke="#130D11" strokeWidth="1.6" />
-                      <line x1="19" y1="32" x2="45" y2="32" stroke="#130D11" strokeWidth="1.6" />
-                      {/* Flared front snoot & glowing Fresnel lens */}
-                      <path d="M16 53 L48 53 L53 66 L11 66 Z" fill="#171115" stroke="#524049" strokeWidth="1" />
-                      <ellipse cx="32" cy="65.5" rx="17.5" ry="4.5" fill="url(#spotLensRight)" />
-                    </svg>
-
-                    {/* Soft Feathered Volumetric Light Cone (focused beam down to couple) */}
-                    <div
-                      className="pointer-events-none absolute inset-0 mix-blend-screen"
-                      style={{
-                        maskImage:
-                          'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 28%, rgba(0,0,0,0.9) 72%, rgba(0,0,0,0.4) 90%, transparent 100%)',
-                        WebkitMaskImage:
-                          'linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.98) 28%, rgba(0,0,0,0.9) 72%, rgba(0,0,0,0.4) 90%, transparent 100%)',
-                      }}
-                    >
-                      <div className="absolute left-1/2 top-0 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(255,254,248,0.95)_0%,rgba(255,236,196,0.5)_38%,transparent_74%)] blur-xs" />
-                      <div
-                        className="absolute inset-0 blur-2xl"
-                        style={{
-                          background:
-                            'conic-gradient(from 164deg at 50% 0%, transparent 0deg, rgba(255,222,175,0.04) 5deg, rgba(255,235,198,0.16) 11deg, rgba(255,247,225,0.22) 16deg, rgba(255,235,198,0.16) 21deg, rgba(255,222,175,0.04) 27deg, transparent 32deg)',
-                        }}
-                      />
-                      <div
-                        className="absolute inset-0 blur-md"
-                        style={{
-                          background:
-                            'conic-gradient(from 168deg at 50% 0%, transparent 0deg, rgba(255,244,218,0.05) 4deg, rgba(255,248,230,0.24) 8.5deg, rgba(255,253,245,0.36) 12deg, rgba(255,248,230,0.24) 15.5deg, rgba(255,244,218,0.05) 20deg, transparent 24deg)',
-                        }}
-                      />
-                      <div
-                        className="absolute inset-0 blur-sm"
-                        style={{
-                          background:
-                            'conic-gradient(from 174deg at 50% 0%, transparent 0deg, rgba(255,252,240,0.14) 3deg, rgba(255,254,248,0.32) 6deg, rgba(255,252,240,0.14) 9deg, transparent 12deg)',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Elevated Overlapping Stage Floor Light Hot Spots directly beneath Couple's Feet */}
                   <div className="pointer-events-none absolute bottom-3 sm:bottom-4 md:bottom-5 left-1/2 mix-blend-screen">
-                    <div className="absolute bottom-0 left-0 h-14 w-56 sm:h-16 sm:w-72 -translate-x-[62%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,244,216,0.36)_0%,rgba(255,222,176,0.14)_56%,transparent_80%)] blur-md" />
-                    <div className="absolute bottom-0 left-0 h-14 w-56 sm:h-16 sm:w-72 -translate-x-[38%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,244,216,0.36)_0%,rgba(255,222,176,0.14)_56%,transparent_80%)] blur-md" />
-                    <div className="absolute -bottom-0.5 left-0 h-16 w-48 sm:h-20 sm:w-64 -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,252,238,0.7)_0%,rgba(255,232,196,0.28)_50%,transparent_78%)] blur-md" />
+                    <div className="absolute bottom-0 left-0 h-16 w-60 sm:h-20 sm:w-76 -translate-x-[62%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,244,216,0.34)_0%,rgba(255,222,176,0.14)_52%,transparent_80%)] blur-md" />
+                    <div className="absolute bottom-0 left-0 h-16 w-60 sm:h-20 sm:w-76 -translate-x-[38%] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,244,216,0.34)_0%,rgba(255,222,176,0.14)_52%,transparent_80%)] blur-md" />
+                    <div className="absolute -bottom-0.5 left-0 h-18 w-52 sm:h-22 sm:w-68 -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,252,238,0.66)_0%,rgba(255,232,196,0.26)_48%,transparent_78%)] blur-sm" />
                   </div>
                 </div>
 
@@ -2969,7 +3317,7 @@ export default function App() {
                     lightsOff ? 'opacity-100' : 'opacity-0'
                   }`}
                 >
-                  <div className="animate-couple-shadow h-4 w-32 sm:h-5 sm:w-44 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(0,0,0,0.82)_0%,rgba(0,0,0,0.45)_54%,transparent_78%)] blur-[5px] will-change-transform" />
+                  <div className="animate-couple-shadow h-5 w-36 sm:h-6 sm:w-48 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(0,0,0,0.78)_0%,rgba(0,0,0,0.38)_50%,transparent_78%)] will-change-transform" />
                 </div>
 
                 {/* Intensified Backlit "Fog Light" Bloom behind Hugging Couple (closest-side feathering, zero harsh circular edges) */}
@@ -2980,16 +3328,14 @@ export default function App() {
                     opacity: isReuniting ? undefined : 0,
                     transform: isReuniting ? undefined : 'scale(0.82)',
                   }}
-                  className="pointer-events-none absolute left-1/2 top-[48%] z-0 h-[clamp(320px,46vw,920px)] w-[clamp(320px,46vw,920px)] -translate-x-1/2 -translate-y-1/2 will-change-[opacity,transform]"
+                  className="pointer-events-none absolute left-1/2 top-[48%] z-0 h-[clamp(300px,46vw,920px)] w-[clamp(300px,46vw,920px)] -translate-x-1/2 -translate-y-1/2 will-change-[opacity,transform]"
                 >
                   <div
                     className={`relative h-full w-full transition-opacity duration-700 ${
                       lightsOff ? 'opacity-0' : 'opacity-100'
                     }`}
                   >
-                    {/* Wide atmospheric golden-cream fog dispersion smoothly feathered to 0 at edges */}
                     <div className="animate-reunion-halo absolute inset-0 bg-[radial-gradient(closest-side,rgba(255,251,240,0.88)_0%,rgba(255,232,204,0.6)_30%,rgba(246,196,208,0.26)_56%,rgba(252,226,216,0.07)_80%,transparent_100%)]" />
-                    {/* Feathered backlit fog-light rays fading seamlessly before box edges */}
                     <div
                       className="absolute inset-0 opacity-50"
                       style={{
@@ -3001,9 +3347,7 @@ export default function App() {
                           'radial-gradient(closest-side, rgba(0,0,0,0.95) 14%, rgba(0,0,0,0.45) 48%, rgba(0,0,0,0.1) 76%, transparent 100%)',
                       }}
                     />
-                    {/* Intense volumetric fog-light core directly behind couple's silhouettes */}
                     <div className="absolute left-1/2 top-[45%] h-64 w-64 sm:h-96 sm:w-96 2xl:h-[520px] 2xl:w-[520px] -translate-x-1/2 -translate-y-1/2 bg-[radial-gradient(closest-side,rgba(255,253,248,0.92)_0%,rgba(255,248,235,0.48)_42%,rgba(255,245,230,0.12)_74%,transparent_100%)]" />
-                    {/* Low-lying illuminated fog mist around their lower half */}
                     <div className="absolute left-1/2 bottom-0 h-32 w-72 sm:h-48 sm:w-[440px] 2xl:h-64 2xl:w-[600px] -translate-x-1/2 bg-[radial-gradient(closest-side,rgba(255,248,232,0.74)_0%,rgba(255,232,208,0.32)_48%,rgba(255,232,208,0.08)_78%,transparent_100%)]" />
                   </div>
                 </div>
@@ -3058,9 +3402,10 @@ export default function App() {
                         src={HUGGING_COUPLE_SRC}
                         alt="Rafid and Dilruba warmly hugging together"
                         referrerPolicy="no-referrer"
-                        decoding="async"
+                        decoding="sync"
+                        fetchPriority="high"
                         onError={() => setHuggingImgError(true)}
-                        className={`h-[clamp(190px,35vh,470px)] w-auto object-contain transition-[filter] duration-700 ${
+                        className={`h-[clamp(155px,35dvh,500px)] w-auto object-contain transition-[filter] duration-700 ${
                           lightsOff
                             ? 'brightness-[1.06] contrast-[1.04] drop-shadow-[0_14px_22px_rgba(0,0,0,0.84)]'
                             : 'drop-shadow-[0_12px_20px_rgba(122,28,56,0.2)]'
@@ -3069,7 +3414,7 @@ export default function App() {
                       />
                     </button>
                   ) : (
-                    <div className="flex h-[clamp(190px,35vh,470px)] w-[clamp(160px,28vh,380px)] flex-col items-center justify-center rounded-3xl border border-[#D8B48A]/60 bg-[#FFFDF9] p-6 text-center shadow-lg">
+                    <div className="flex h-[clamp(155px,35dvh,500px)] w-[clamp(140px,28dvh,380px)] flex-col items-center justify-center rounded-3xl border border-[#D8B48A]/60 bg-[#FFFDF9] p-6 text-center shadow-lg">
                       <Heart className="h-12 w-12 fill-[#A6264B] text-[#A6264B]" />
                       <p className="mt-3 font-serif text-2xl font-semibold text-[#7A1C38]">
                         Together Forever
@@ -3102,7 +3447,7 @@ export default function App() {
                 isRiverHoveredRef.current = false;
                 scheduleRiverHintHide(900);
               }}
-              className="pointer-events-none fixed inset-x-0 bottom-[clamp(28px,5.2vh,76px)] z-30 mx-auto flex w-fit justify-center will-change-[opacity,transform]"
+              className="pointer-events-none fixed inset-x-0 bottom-[clamp(24px,5.2dvh,76px)] z-30 mx-auto flex w-fit justify-center will-change-[opacity,transform]"
             >
               <div
                 className={`transition-all duration-500 ease-out ${
@@ -3137,6 +3482,8 @@ export default function App() {
                   user={user}
                   authReady={authReady}
                   onSendWish={handleSendWish}
+                  onPreviewKeepsake={handlePreviewKeepsake}
+                  onLaunchSkyLantern={handleLaunchSkyLantern}
                   onDeleteWish={handleDeleteWish}
                   onDeleteGuest={handleDeleteGuest}
                   onImportLegacyBlessings={handleImportLegacyBlessings}
@@ -3150,6 +3497,69 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      {/* 2-Second Blessing Sent Confirmation Popup */}
+      {blessingSentPopup && (
+        <div
+          key={blessingSentPopup.key}
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-6 sm:bottom-8 left-1/2 z-50 -translate-x-1/2"
+        >
+          <div
+            className={`flex items-center gap-2 rounded-full border px-5 py-2.5 shadow-[0_14px_34px_-6px_rgba(122,28,56,0.34)] backdrop-blur-md transition-all duration-200 ${
+              lightsOff
+                ? 'border-[#F3D5A6]/70 bg-[#2D1426]/95 text-[#FFF4E4]'
+                : 'border-[#D8B48A]/85 bg-gradient-to-r from-[#FFFDF9]/96 via-[#FFF6EC]/96 to-[#FFFDF9]/96 text-[#7A1C38]'
+            }`}
+          >
+            <Sparkles
+              aria-hidden="true"
+              className={`h-4 w-4 shrink-0 ${lightsOff ? 'text-[#F3D5A6]' : 'text-[#A6264B]'}`}
+            />
+            <span className="font-serif text-base sm:text-lg font-semibold whitespace-nowrap">
+              {blessingSentPopup.text}
+            </span>
+            <Heart
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 shrink-0 ${
+                lightsOff ? 'fill-[#F06D8A] text-[#F06D8A]' : 'fill-[#A6264B] text-[#A6264B]'
+              }`}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Celebratory Rising Sky Lantern & Shareable Keepsake Modal */}
+      <SkyLanternLaunch
+        request={skyLaunchRequest}
+        lightsOff={lightsOff}
+        onComplete={handleCompleteSkyLantern}
+      />
+      <BlessingKeepsakeModal
+        blessing={activeKeepsake}
+        onClose={handleCloseKeepsake}
+        onLaunchLantern={handleLaunchSkyLantern}
+      />
+
+      {/* Pre-mounted background music tracks for fastest autoplay & mobile unlock */}
+      <audio
+        ref={part1AudioRef}
+        src={PART1_MUSIC_SRC}
+        autoPlay
+        loop
+        playsInline
+        preload="auto"
+        className="hidden"
+      />
+      <audio
+        ref={reunionAudioRef}
+        src={REUNION_MUSIC_SRC}
+        loop
+        playsInline
+        preload="auto"
+        className="hidden"
+      />
     </div>
   );
 }

@@ -1,5 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import { getOptimalCanvasDpr } from '../utils/performance';
+import {
+  createHeartSprite,
+  createOffscreenSprite,
+  createSparkleSprite,
+  getQualityTier,
+  recordFrameTiming,
+  syncCanvasSize,
+  type SpriteBitmap,
+} from '../utils/performance';
 
 interface ReunionConfettiProps {
   active: boolean;
@@ -14,8 +22,8 @@ interface ConfettiParticle {
   vx: number;
   vy: number;
   size: number;
-  color: string;
-  shape: 'ribbon' | 'heart' | 'petal' | 'sparkle';
+  colorIdx: number;
+  shapeIdx: 0 | 1 | 2 | 3; // 0=ribbon, 1=heart, 2=petal, 3=sparkle
   rotation: number;
   rotationSpeed: number;
   tilt: number;
@@ -35,44 +43,52 @@ const PALETTE = [
   '#FFFDF9', // ivory paper
 ];
 
-const MAX_ACTIVE_PARTICLES = 520;
+const BASE_SPRITE_SIZE = 16;
 
-function drawHeart(ctx: CanvasRenderingContext2D, size: number) {
-  const s = size * 0.55;
-  ctx.beginPath();
-  ctx.moveTo(0, s * 0.35);
-  ctx.bezierCurveTo(0, -s * 0.35, -s, -s * 0.35, -s, s * 0.25);
-  ctx.bezierCurveTo(-s, s * 0.75, 0, s * 1.05, 0, s * 1.25);
-  ctx.bezierCurveTo(0, s * 1.05, s, s * 0.75, s, s * 0.25);
-  ctx.bezierCurveTo(s, -s * 0.35, 0, -s * 0.35, 0, s * 0.35);
-  ctx.closePath();
-  ctx.fill();
+type ShapeSprites = [SpriteBitmap, SpriteBitmap, SpriteBitmap, SpriteBitmap];
+
+let cachedSpriteBank: ShapeSprites[] | null = null;
+
+function createRibbonSprite(color: string, size: number): SpriteBitmap {
+  const box = size * 2.2;
+  return createOffscreenSprite(box, box, 2, (ctx, cx, cy) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(cx - size * 0.6, cy - size * 0.3, size * 1.2, size * 0.6);
+  });
 }
 
-function drawSparkle(ctx: CanvasRenderingContext2D, size: number) {
-  const outer = size * 0.65;
-  const inner = size * 0.2;
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const r = i % 2 === 0 ? outer : inner;
-    const angle = (i * Math.PI) / 4;
-    const px = Math.cos(angle) * r;
-    const py = Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+function createConfettiPetalSprite(color: string, size: number): SpriteBitmap {
+  const box = size * 2.4;
+  return createOffscreenSprite(box, box, 2, (ctx, cx, cy) => {
+    const r = size * 0.55;
+    ctx.translate(cx, cy);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.bezierCurveTo(r * 0.85, -r * 0.4, r * 0.85, r * 0.65, 0, r);
+    ctx.bezierCurveTo(-r * 0.85, r * 0.65, -r * 0.85, -r * 0.4, 0, -r);
+    ctx.closePath();
+    ctx.fill();
+  });
+}
+
+function getConfettiSpriteBank(): ShapeSprites[] {
+  if (cachedSpriteBank) return cachedSpriteBank;
+  cachedSpriteBank = PALETTE.map((color) => [
+    createRibbonSprite(color, BASE_SPRITE_SIZE),
+    createHeartSprite(color, BASE_SPRITE_SIZE),
+    createConfettiPetalSprite(color, BASE_SPRITE_SIZE),
+    createSparkleSprite(color, BASE_SPRITE_SIZE),
+  ]);
+  return cachedSpriteBank;
+}
+
+function swapRemove<T>(arr: T[], idx: number): void {
+  const last = arr.length - 1;
+  if (idx !== last) {
+    arr[idx] = arr[last];
   }
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawPetal(ctx: CanvasRenderingContext2D, size: number) {
-  const r = size * 0.55;
-  ctx.beginPath();
-  ctx.moveTo(0, -r);
-  ctx.bezierCurveTo(r * 0.85, -r * 0.4, r * 0.85, r * 0.65, 0, r);
-  ctx.bezierCurveTo(-r * 0.85, r * 0.65, -r * 0.85, -r * 0.4, 0, -r);
-  ctx.closePath();
-  ctx.fill();
+  arr.pop();
 }
 
 export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
@@ -98,29 +114,32 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
+    const spriteBank = getConfettiSpriteBank();
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = getOptimalCanvasDpr(width);
+    let dpr = 1;
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      dpr = getOptimalCanvasDpr(width);
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      dpr = syncCanvasSize(canvas, ctx, width, height);
     };
     resize();
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', resize, { passive: true });
 
     const particles: ConfettiParticle[] = [];
     const activeTimers = new Set<number>();
     let rafId = 0;
     let lastTime = performance.now();
     let isLoopRunning = false;
+
+    const getMaxParticles = () => {
+      const tier = getQualityTier(width);
+      return tier === 'lite' ? 220 : tier === 'balanced' ? 340 : 480;
+    };
 
     const getOrigin = () => {
       const rect = originElementRef.current?.getBoundingClientRect();
@@ -132,32 +151,36 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
     };
 
     const trimCap = () => {
-      if (particles.length > MAX_ACTIVE_PARTICLES) {
-        particles.splice(0, particles.length - MAX_ACTIVE_PARTICLES);
+      const cap = getMaxParticles();
+      while (particles.length > cap) {
+        particles.shift();
       }
     };
 
     const spawnBurstWave = (count: number, speedScale: number) => {
       const { originX, originY } = getOrigin();
-      const shapes: ConfettiParticle['shape'][] = ['ribbon', 'heart', 'petal', 'sparkle'];
-      for (let i = 0; i < count; i++) {
+      const tier = getQualityTier(width);
+      const scaledCount =
+        tier === 'lite' ? Math.round(count * 0.65) : tier === 'balanced' ? Math.round(count * 0.85) : count;
+
+      for (let i = 0; i < scaledCount; i++) {
         const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.45;
         const speed = (210 + Math.random() * 410) * speedScale;
-        const shape = shapes[i % shapes.length];
+        const shapeIdx = (i & 3) as 0 | 1 | 2 | 3;
         particles.push({
           x: originX + (Math.random() - 0.5) * 32,
           y: originY + (Math.random() - 0.5) * 24,
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed - 60 * speedScale,
-          size: shape === 'sparkle' ? 6 + Math.random() * 6 : 7 + Math.random() * 7,
-          color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
-          shape,
+          size: shapeIdx === 3 ? 6 + Math.random() * 6 : 7 + Math.random() * 7,
+          colorIdx: (Math.random() * PALETTE.length) | 0,
+          shapeIdx,
           rotation: Math.random() * Math.PI * 2,
           rotationSpeed: (Math.random() - 0.5) * 6,
           tilt: Math.random() * Math.PI * 2,
           tiltSpeed: 3 + Math.random() * 5,
-          gravity: shape === 'petal' || shape === 'sparkle' ? 145 : 230,
-          drag: shape === 'petal' ? 2.1 : 1.65,
+          gravity: shapeIdx >= 2 ? 145 : 230,
+          drag: shapeIdx === 2 ? 2.1 : 1.65,
           age: 0,
           life: 2.8 + Math.random() * 1.8,
         });
@@ -167,26 +190,28 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
 
     const spawnRainWave = (count: number) => {
       const { originX, stageTop } = getOrigin();
-      const shapes: ConfettiParticle['shape'][] = ['ribbon', 'heart', 'petal', 'sparkle'];
+      const tier = getQualityTier(width);
+      const scaledCount =
+        tier === 'lite' ? Math.round(count * 0.65) : tier === 'balanced' ? Math.round(count * 0.85) : count;
       const spreadX = Math.min(width * 0.72, 920);
       const startTop = Math.max(-24, stageTop - 90);
 
-      for (let i = 0; i < count; i++) {
-        const shape = shapes[(i + Math.floor(Math.random() * 4)) % shapes.length];
+      for (let i = 0; i < scaledCount; i++) {
+        const shapeIdx = ((i + ((Math.random() * 4) | 0)) & 3) as 0 | 1 | 2 | 3;
         particles.push({
           x: originX + (Math.random() - 0.5) * spreadX,
           y: startTop - Math.random() * 60,
           vx: (Math.random() - 0.5) * 65,
           vy: 85 + Math.random() * 135,
-          size: shape === 'sparkle' ? 6.5 + Math.random() * 5.5 : 7.5 + Math.random() * 7,
-          color: PALETTE[Math.floor(Math.random() * PALETTE.length)],
-          shape,
+          size: shapeIdx === 3 ? 6.5 + Math.random() * 5.5 : 7.5 + Math.random() * 7,
+          colorIdx: (Math.random() * PALETTE.length) | 0,
+          shapeIdx,
           rotation: Math.random() * Math.PI * 2,
           rotationSpeed: (Math.random() - 0.5) * 4.5,
           tilt: Math.random() * Math.PI * 2,
           tiltSpeed: 2.6 + Math.random() * 4.2,
-          gravity: shape === 'petal' || shape === 'sparkle' ? 75 : 115,
-          drag: shape === 'petal' ? 1.8 : 1.35,
+          gravity: shapeIdx >= 2 ? 75 : 115,
+          drag: shapeIdx === 2 ? 1.8 : 1.35,
           age: 0,
           life: 4.1 + Math.random() * 1.8,
         });
@@ -205,16 +230,20 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
         return;
       }
 
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      const frameMs = now - lastTime;
+      recordFrameTiming(frameMs);
+      const dt = Math.min(0.05, Math.max(0.001, frameMs * 0.001));
       lastTime = now;
 
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, width, height);
 
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
         p.age += dt;
         if (p.age >= p.life || p.y > height + 40) {
-          particles.splice(i, 1);
+          swapRemove(particles, i);
           continue;
         }
 
@@ -236,26 +265,35 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
               ? Math.max(0, 1 - (lifeProgress - 0.72) / 0.28)
               : 1;
 
-        ctx.save();
+        const sprite = spriteBank[p.colorIdx][p.shapeIdx];
+        const sizeScale = p.size / BASE_SPRITE_SIZE;
+        const flutterScaleX =
+          p.shapeIdx === 3
+            ? sizeScale
+            : sizeScale * (0.35 + 0.65 * Math.abs(Math.cos(p.tilt)));
+
+        const cosR = Math.cos(p.rotation);
+        const sinR = Math.sin(p.rotation);
+        ctx.setTransform(
+          cosR * flutterScaleX * dpr,
+          sinR * flutterScaleX * dpr,
+          -sinR * sizeScale * dpr,
+          cosR * sizeScale * dpr,
+          p.x * dpr,
+          p.y * dpr
+        );
         ctx.globalAlpha = alpha * 0.94;
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rotation);
-        const flutterScaleX = p.shape === 'sparkle' ? 1 : 0.35 + 0.65 * Math.abs(Math.cos(p.tilt));
-        ctx.scale(flutterScaleX, 1);
-        ctx.fillStyle = p.color;
-
-        if (p.shape === 'ribbon') {
-          ctx.fillRect(-p.size * 0.6, -p.size * 0.3, p.size * 1.2, p.size * 0.6);
-        } else if (p.shape === 'heart') {
-          drawHeart(ctx, p.size);
-        } else if (p.shape === 'petal') {
-          drawPetal(ctx, p.size);
-        } else {
-          drawSparkle(ctx, p.size);
-        }
-
-        ctx.restore();
+        ctx.drawImage(
+          sprite.canvas,
+          -sprite.halfW,
+          -sprite.halfH,
+          sprite.logicalW,
+          sprite.logicalH
+        );
       }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
 
       if (particles.length > 0) {
         rafId = requestAnimationFrame(render);
@@ -293,7 +331,6 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
       }, 580);
     };
 
-    // Initial celebratory reunion burst (staggered gently so frame budget stays smooth)
     spawnBurstWave(60, 1.0);
     ensureLoopRunning();
     scheduleTimer(() => {
@@ -307,6 +344,7 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
       activeTimers.clear();
       window.removeEventListener('resize', resize);
       cancelAnimationFrame(rafId);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
     };
   }, [active, burstKey, originElementRef]);
@@ -320,8 +358,8 @@ export const ReunionConfetti: React.FC<ReunionConfettiProps> = React.memo(({
     <canvas
       ref={canvasRef}
       aria-hidden="true"
+      style={{ contain: 'layout style paint' }}
       className="pointer-events-none fixed inset-0 z-30 h-full w-full"
     />
   );
 });
-

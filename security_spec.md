@@ -9,9 +9,9 @@
 4. **Email & UID Anti-Spoofing**: `authorId` / `uid` must strictly equal `request.auth.uid`, and `guests/{guestId}.email` must strictly equal `request.auth.token.email`.
 5. **Path Variable Hardening**: Document IDs (`blessingId`, `guestId`) must pass `isValidId()` (`<= 128` chars matching `^[a-zA-Z0-9_\-]+$`) on `get`, `create`, `update`, and `delete`.
 6. **Strict Schema, Volumetric & Format Bounds**:
-   - `Blessing`: `text` (1..500), mandatory `sender` (1..24), `colorIndex` (int 0..5), `authorId`, `createdAt == request.time`.
+   - `Blessing`: `text` (1..500), mandatory `sender` (1..24), `colorIndex` (int 0..5), `authorId`, `createdAt == request.time`, optional `heartCount` (int 0..1000000), optional `lastHeartAt == request.time`.
    - `Guest`: `uid`, `name` (1..60), `email` (3..120), optional `phone` (1..24 matching `^[0-9+\-()\s.]{1,24}$`), `createdAt`, `updatedAt == request.time`.
-7. **Immutable Blessings & Admin-Only Deletion**: Blessings are immutable (`allow update: if false;`). Deletion on both `/blessings` and `/guests` is permitted strictly for the verified wedding host admin (`raaafeid@gmail.com` with `email_verified == true`).
+7. **Immutable Blessing Content, Atomic +1 Heart Reactions & Admin-Only Deletion**: Original blessing content (`text`, `sender`, `colorIndex`, `authorId`, `createdAt`) is permanently immutable. Verified users may only increment `heartCount` by `+1` and set `lastHeartAt == request.time`. Deletion on both `/blessings` and `/guests` is permitted strictly for the verified wedding host admin (`raaafeid@gmail.com` with `email_verified == true`).
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Fail with PERMISSION_DENIED)
 1. **Unauthenticated Create**: Creating `/blessings/{id}` or `/guests/{id}` with `auth = null`.

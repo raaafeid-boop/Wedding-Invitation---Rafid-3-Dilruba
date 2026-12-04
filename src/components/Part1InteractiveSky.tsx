@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { getOptimalCanvasDpr } from '../utils/performance';
+import {
+  createFlowerPetalSprite,
+  createHeartSprite,
+  createOffscreenSprite,
+  getOptimalCanvasDpr,
+  getQualityTier,
+  type SpriteBitmap,
+  syncCanvasSize,
+} from '../utils/performance';
 
 interface Part1InteractiveSkyProps {
   active: boolean;
@@ -50,16 +58,13 @@ interface CritterBody {
 }
 
 const CRITTER_SEEDS: CritterSeed[] = [
-  // Realistic Butterflies (Monarch Gold, Rose Morpho, Swallowtail Ivory, Plum Copper)
   { id: 1, kind: 'butterfly', variant: 0, sizePx: 38 },
   { id: 2, kind: 'butterfly', variant: 1, sizePx: 34 },
   { id: 3, kind: 'butterfly', variant: 2, sizePx: 36 },
   { id: 4, kind: 'butterfly', variant: 3, sizePx: 32 },
-  // Realistic Dragonflies (Iridescent Teal, Champagne Rose, Emerald Dusk)
   { id: 5, kind: 'dragonfly', variant: 0, sizePx: 44 },
   { id: 6, kind: 'dragonfly', variant: 1, sizePx: 40 },
   { id: 7, kind: 'dragonfly', variant: 2, sizePx: 42 },
-  // Realistic Bioluminescent Fireflies
   { id: 8, kind: 'firefly', variant: 0, sizePx: 26 },
   { id: 9, kind: 'firefly', variant: 1, sizePx: 24 },
   { id: 10, kind: 'firefly', variant: 0, sizePx: 25 },
@@ -68,10 +73,10 @@ const CRITTER_SEEDS: CritterSeed[] = [
 ];
 
 const BUTTERFLY_PALETTES = [
-  { fore: '#F49D37', foreInner: '#FFD07B', hind: '#E27227', vein: '#3D2218', spot: '#FFF8EB' }, // Monarch Amber
-  { fore: '#EC7A9A', foreInner: '#FAD0DC', hind: '#D45279', vein: '#5C1C32', spot: '#FFF5F8' }, // Blush Rose
-  { fore: '#FAF3DF', foreInner: '#FFFDF7', hind: '#E8D5A7', vein: '#4D3B32', spot: '#C95D79' }, // Cream Swallowtail
-  { fore: '#8FB9D8', foreInner: '#CDE4F5', hind: '#5B8FB9', vein: '#273A4A', spot: '#FFFFFF' }, // Sky Morpho
+  { fore: '#F49D37', foreInner: '#FFD07B', hind: '#E27227', vein: '#3D2218', spot: '#FFF8EB' },
+  { fore: '#EC7A9A', foreInner: '#FAD0DC', hind: '#D45279', vein: '#5C1C32', spot: '#FFF5F8' },
+  { fore: '#FAF3DF', foreInner: '#FFFDF7', hind: '#E8D5A7', vein: '#4D3B32', spot: '#C95D79' },
+  { fore: '#8FB9D8', foreInner: '#CDE4F5', hind: '#5B8FB9', vein: '#273A4A', spot: '#FFFFFF' },
 ];
 
 const DRAGONFLY_PALETTES = [
@@ -86,8 +91,16 @@ function smoothstep01(t: number): number {
 }
 
 function lerpAngleDeg(current: number, target: number, alpha: number): number {
-  let diff = ((target - current + 540) % 360) - 180;
+  const diff = ((target - current + 540) % 360) - 180;
   return current + diff * alpha;
+}
+
+function swapRemove<T>(arr: T[], idx: number): void {
+  const last = arr.length - 1;
+  if (idx !== last) {
+    arr[idx] = arr[last];
+  }
+  arr.pop();
 }
 
 export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.memo(({
@@ -125,14 +138,14 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
   const seeds = useMemo(() => CRITTER_SEEDS, []);
 
-  // Gentle cloud-tap scatter or richer tree-canopy falling sakura blossom flurry
   useEffect(() => {
     if (!active || !petalBurstSignal) return;
     const isTree = petalBurstSignal.mode === 'tree';
     const petalColors = isTree
       ? ['#F9C5D1', '#F49CB2', '#FFF2F4', '#F6B4C4', '#E97E9A']
       : ['#F4A4B8', '#E8738E', '#FFF1E8', '#F9C4B4', '#EB8CA4'];
-    const count = isTree ? 30 : 18;
+    const tier = getQualityTier();
+    const count = isTree ? (tier === 'lite' ? 18 : 28) : tier === 'lite' ? 12 : 18;
     const arr = particlesRef.current;
 
     for (let i = 0; i < count; i++) {
@@ -151,8 +164,8 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
         color: petalColors[i % petalColors.length],
       });
     }
-    if (arr.length > 220) {
-      arr.splice(0, arr.length - 220);
+    if (arr.length > 200) {
+      arr.splice(0, arr.length - 200);
     }
   }, [active, petalBurstSignal]);
 
@@ -184,8 +197,8 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
       });
     }
 
-    if (arr.length > 180) {
-      arr.splice(0, arr.length - 180);
+    if (arr.length > 160) {
+      arr.splice(0, arr.length - 160);
     }
   };
 
@@ -197,7 +210,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     const reducedMotion =
@@ -207,19 +220,33 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
     let vw = window.innerWidth;
     let vh = window.innerHeight;
-    let dpr = getOptimalCanvasDpr(vw);
+    let dpr = getOptimalCanvasDpr(vw, vh);
 
     const resize = () => {
       vw = window.innerWidth;
       vh = window.innerHeight;
-      dpr = getOptimalCanvasDpr(vw);
-      canvas.width = Math.floor(vw * dpr);
-      canvas.height = Math.floor(vh * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      dpr = syncCanvasSize(canvas, ctx, vw, vh);
     };
     resize();
 
-    // Initialize free-roaming bodies across the whole viewport once
+    // Pre-bake sprites so cursor/petal trail renders cleanly without bezierCurveTo or ctx.save/restore
+    const goldDotSprite = createOffscreenSprite(14, 14, 2, (sctx, cx, cy) => {
+      sctx.fillStyle = '#E5B46C';
+      sctx.beginPath();
+      sctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      sctx.fill();
+    });
+    const trailHeartSprite = createHeartSprite('#D95375', 10);
+    const petalSpriteMap = new Map<string, SpriteBitmap>();
+    const getPetalSprite = (color: string): SpriteBitmap => {
+      let sp = petalSpriteMap.get(color);
+      if (!sp) {
+        sp = createFlowerPetalSprite(color, color, 10);
+        petalSpriteMap.set(color, sp);
+      }
+      return sp;
+    };
+
     seeds.forEach((seed, idx) => {
       if (bodiesRef.current.has(seed.id)) return;
       const x = ((idx * 173 + 80) % Math.max(240, vw - 80)) + 40;
@@ -262,7 +289,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
       const dx = e.clientX - lastSpawnRef.current.x;
       const dy = e.clientY - lastSpawnRef.current.y;
-      if (Math.hypot(dx, dy) > 14 && now - lastSpawnRef.current.time > 26) {
+      if (Math.hypot(dx, dy) > 16 && now - lastSpawnRef.current.time > 30) {
         lastSpawnRef.current = { x: e.clientX, y: e.clientY, time: now };
         spawnTrail(e.clientX, e.clientY, 2, false);
       }
@@ -277,7 +304,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
         y: py,
         lastTime: performance.now(),
       };
-      spawnTrail(px, py, 7, true);
+      spawnTrail(px, py, 6, true);
 
       let touchedCritter = false;
       bodiesRef.current.forEach((b) => {
@@ -301,7 +328,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
       });
 
       if (touchedCritter) {
-        spawnTrail(px, py, 9, true);
+        spawnTrail(px, py, 8, true);
         onChimeRef.current?.();
       }
     };
@@ -310,7 +337,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
       pointerRef.current.active = false;
     };
 
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', resize, { passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerdown', onPointerDown, { passive: true });
     window.addEventListener('blur', onPointerLeave);
@@ -318,15 +345,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
     let rafId = 0;
     let lastTime = performance.now();
-
-    const drawHeart = (size: number) => {
-      const s = size * 0.55;
-      ctx.beginPath();
-      ctx.moveTo(0, s * 0.35);
-      ctx.bezierCurveTo(s * 0.5, -s * 0.4, s * 1.4, s * 0.25, 0, s * 1.35);
-      ctx.bezierCurveTo(-s * 1.4, s * 0.25, -s * 0.5, -s * 0.4, 0, s * 0.35);
-      ctx.fill();
-    };
+    let hadTrailParticles = false;
 
     const onVisibilityChange = () => {
       if (!document.hidden) {
@@ -346,54 +365,59 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
       lastTime = now;
       const t = now * 0.001;
 
-      // 1. Render cursor/tap trail on canvas
-      ctx.clearRect(0, 0, vw, vh);
-
+      // 1. Render cursor/tap trail only when particles exist (zero wasted clearRect when idle!)
       const arr = particlesRef.current;
-      for (let i = arr.length - 1; i >= 0; i--) {
-        const p = arr[i];
-        p.life += dt;
-        if (p.life >= p.maxLife) {
-          arr.splice(i, 1);
-          continue;
-        }
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.vy += 18 * dt;
-        p.vx *= Math.exp(-1.8 * dt);
-        p.rot += p.rotSpeed * dt;
+      if (arr.length > 0 || hadTrailParticles) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, vw, vh);
+        hadTrailParticles = arr.length > 0;
 
-        const alpha = (1 - p.life / p.maxLife) * opacityRef.current;
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
-        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        ctx.fillStyle = p.color;
+        for (let i = arr.length - 1; i >= 0; i--) {
+          const p = arr[i];
+          p.life += dt;
+          if (p.life >= p.maxLife) {
+            swapRemove(arr, i);
+            continue;
+          }
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vy += 18 * dt;
+          p.vx *= Math.exp(-1.8 * dt);
+          p.rot += p.rotSpeed * dt;
 
-        if (p.kind === 'gold') {
-          ctx.beginPath();
-          ctx.arc(0, 0, p.size, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (p.kind === 'petal') {
-          const s = p.size;
-          ctx.beginPath();
-          ctx.moveTo(-s * 0.85, 0);
-          ctx.bezierCurveTo(-s * 0.5, -s * 0.72, s * 0.45, -s * 0.82, s * 0.9, -s * 0.14);
-          ctx.quadraticCurveTo(s * 0.66, 0, s * 0.9, s * 0.14);
-          ctx.bezierCurveTo(s * 0.45, s * 0.82, -s * 0.5, s * 0.72, -s * 0.85, 0);
-          ctx.closePath();
-          ctx.fill();
-        } else {
-          drawHeart(p.size);
+          const alpha = Math.max(0, Math.min(1, (1 - p.life / p.maxLife) * opacityRef.current));
+          if (alpha <= 0.01) continue;
+
+          ctx.globalAlpha = alpha;
+          if (p.kind === 'gold') {
+            const s = p.size / 5;
+            ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * p.x, dpr * p.y);
+            ctx.drawImage(
+              goldDotSprite.canvas,
+              -goldDotSprite.halfW,
+              -goldDotSprite.halfH,
+              goldDotSprite.logicalW,
+              goldDotSprite.logicalH
+            );
+          } else {
+            const sprite = p.kind === 'petal' ? getPetalSprite(p.color) : trailHeartSprite;
+            const s = p.size / 10;
+            const cosR = Math.cos(p.rot) * s;
+            const sinR = Math.sin(p.rot) * s;
+            ctx.setTransform(dpr * cosR, dpr * sinR, -dpr * sinR, dpr * cosR, dpr * p.x, dpr * p.y);
+            ctx.drawImage(sprite.canvas, -sprite.halfW, -sprite.halfH, sprite.logicalW, sprite.logicalH);
+          }
         }
-        ctx.restore();
+        ctx.globalAlpha = 1;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
 
-      // 2. Step realistic screen-wide butterfly, dragonfly, and firefly flight physics
+      // 2. Step screen-wide butterfly, dragonfly, and firefly physics
       const ptr = pointerRef.current;
       const pointerFresh = ptr.active && now - ptr.lastTime < 2000;
       const padX = 28;
       const padY = 28;
+      const viewportCritterScale = vw >= 2200 ? 1.38 : vw >= 1600 ? 1.15 : 1;
 
       bodiesRef.current.forEach((b, id) => {
         if (b.startle > 0.002) {
@@ -402,33 +426,26 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
           b.startle = 0;
         }
 
-        // Species-specific natural flight patterns
         let desiredSpeed = b.cruiseSpeed * (1 + b.startle * 1.45);
         if (b.kind === 'dragonfly') {
-          // Dragonflies dart swiftly, then briefly hover mid-air before zipping away
           b.hoverTimer -= dt;
           if (b.hoverTimer < -2.4) {
             b.hoverTimer = 1.1 + ((id * 7) % 10) * 0.14;
-            b.wanderAngle += (b.turnDir * 1.4 + Math.sin(t * 2 + id) * 0.9);
+            b.wanderAngle += b.turnDir * 1.4 + Math.sin(t * 2 + id) * 0.9;
           }
           if (b.hoverTimer > 0 && b.startle < 0.15) {
             desiredSpeed *= 0.18;
           }
-          b.wanderAngle += (Math.sin(t * 1.4 + b.pulsePhase) * 0.65) * dt;
+          b.wanderAngle += Math.sin(t * 1.4 + b.pulsePhase) * 0.65 * dt;
         } else if (b.kind === 'butterfly') {
-          // Butterflies flutter along graceful weaving arcs
-          b.wanderAngle +=
-            (b.turnDir * 0.32 + Math.sin(t * 1.75 + b.pulsePhase) * 1.15) * dt;
+          b.wanderAngle += (b.turnDir * 0.32 + Math.sin(t * 1.75 + b.pulsePhase) * 1.15) * dt;
         } else {
-          // Fireflies drift gently in soft twilight loops
-          b.wanderAngle +=
-            (b.turnDir * 0.24 + Math.cos(t * 0.9 + b.pulsePhase) * 0.7) * dt;
+          b.wanderAngle += (b.turnDir * 0.24 + Math.cos(t * 0.9 + b.pulsePhase) * 0.7) * dt;
         }
 
         let ax = Math.cos(b.wanderAngle) * desiredSpeed * 2.1;
         let ay = Math.sin(b.wanderAngle) * desiredSpeed * 2.1;
 
-        // Smooth edge turn-back across entire screen
         const edgeMargin = 84;
         if (b.x < padX + edgeMargin) {
           ax += smoothstep01((padX + edgeMargin - b.x) / edgeMargin) * 180;
@@ -441,7 +458,6 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
           ay -= smoothstep01((b.y - (vh - padY - edgeMargin)) / edgeMargin) * 180;
         }
 
-        // Responsive avoidance / startled flutter on hover/touch move
         if (pointerFresh) {
           const pdx = b.x - ptr.x;
           const pdy = b.y - ptr.y;
@@ -476,14 +492,12 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
         b.x = Math.max(padX, Math.min(vw - padX, b.x + b.svx * dt));
         b.y = Math.max(padY, Math.min(vh - padY, b.y + b.svy * dt));
 
-        // Bank & orient smoothly toward velocity vector
         const smoothSpd = Math.hypot(b.svx, b.svy);
         if (smoothSpd > 6) {
           const targetHeading = (Math.atan2(b.svy, b.svx) * 180) / Math.PI + 90;
           b.headingDeg = lerpAngleDeg(b.headingDeg, targetHeading, 1 - Math.exp(-7.5 * dt));
         }
 
-        // Species wing-beat frequencies & subtle bobbing
         const flapHz =
           b.kind === 'dragonfly'
             ? 22 + b.startle * 10
@@ -499,7 +513,6 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
               ? 0.72 + 0.28 * Math.sin(b.flapPhase)
               : 0.65 + 0.35 * Math.sin(b.flapPhase);
 
-        const viewportCritterScale = vw >= 2200 ? 1.38 : vw >= 1600 ? 1.15 : 1;
         const bobScale =
           (b.kind === 'butterfly'
             ? 1 + Math.sin(b.flapPhase) * 0.045
@@ -511,14 +524,11 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
           el.style.opacity = opacityRef.current.toFixed(3);
         }
 
+        const wingTransform = `scaleX(${wingScale.toFixed(3)})`;
         const lw = leftWingMapRef.current.get(id);
-        if (lw) {
-          lw.style.transform = `scaleX(${wingScale.toFixed(3)})`;
-        }
+        if (lw) lw.style.transform = wingTransform;
         const rw = rightWingMapRef.current.get(id);
-        if (rw) {
-          rw.style.transform = `scaleX(${wingScale.toFixed(3)})`;
-        }
+        if (rw) rw.style.transform = wingTransform;
 
         if (b.kind === 'firefly') {
           const glowEl = fireflyGlowMapRef.current.get(id);
@@ -551,16 +561,15 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
 
   return (
     <>
-      {/* 60fps Gold Dust, Mini Hearts & Petal Cursor / Tap Trail */}
       <canvas
         ref={canvasRef}
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-[15] motion-reduce:hidden"
       />
 
-      {/* Free-Roaming Realistic Butterflies, Dragonflies & Fireflies across full screen */}
       <div
         aria-hidden="true"
+        style={{ contain: 'layout style paint' }}
         className="pointer-events-none fixed inset-0 z-[24] overflow-hidden motion-reduce:hidden"
       >
         {seeds.map((c) => {
@@ -576,12 +585,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                 style={{ left: 0, top: 0, width: c.sizePx, height: c.sizePx, opacity: 0 }}
                 className="pointer-events-none absolute will-change-[opacity,transform]"
               >
-                <svg
-                  viewBox="0 0 48 48"
-                  className="h-full w-full"
-                  fill="none"
-                >
-                  {/* Left Forewing + Hindwing */}
+                <svg viewBox="0 0 48 48" className="h-full w-full" fill="none">
                   <g
                     ref={(el) => {
                       if (el) leftWingMapRef.current.set(c.id, el);
@@ -589,33 +593,15 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                     }}
                     style={{ transformOrigin: '24px 23px' }}
                   >
-                    <path
-                      d="M23 22 C16 8, 3 9, 5 20 C6.5 26.5, 16 25.5, 23 23.5 Z"
-                      fill={pal.fore}
-                      fillOpacity="0.9"
-                      stroke={pal.vein}
-                      strokeWidth="1"
-                    />
-                    <path
-                      d="M21 22 C16 14, 8.5 14.5, 9.5 20.5 C10.5 23.5, 16.5 23.5, 21 22.5 Z"
-                      fill={pal.foreInner}
-                      fillOpacity="0.72"
-                    />
-                    <path
-                      d="M23 24.5 C16.5 25.5, 8 31, 11.5 37.5 C15 43, 21.5 34.5, 23 26.5 Z"
-                      fill={pal.hind}
-                      fillOpacity="0.88"
-                      stroke={pal.vein}
-                      strokeWidth="0.95"
-                    />
-                    {/* Fine natural wing veins & marginal dots */}
+                    <path d="M23 22 C16 8, 3 9, 5 20 C6.5 26.5, 16 25.5, 23 23.5 Z" fill={pal.fore} fillOpacity="0.9" stroke={pal.vein} strokeWidth="1" />
+                    <path d="M21 22 C16 14, 8.5 14.5, 9.5 20.5 C10.5 23.5, 16.5 23.5, 21 22.5 Z" fill={pal.foreInner} fillOpacity="0.72" />
+                    <path d="M23 24.5 C16.5 25.5, 8 31, 11.5 37.5 C15 43, 21.5 34.5, 23 26.5 Z" fill={pal.hind} fillOpacity="0.88" stroke={pal.vein} strokeWidth="0.95" />
                     <path d="M22 22.5 L9 14 M22 23 L7.5 19 M22 25.5 L12.5 35" stroke={pal.vein} strokeOpacity="0.48" strokeWidth="0.7" />
                     <circle cx="8" cy="14" r="1.1" fill={pal.spot} />
                     <circle cx="7.5" cy="18.5" r="1" fill={pal.spot} />
                     <circle cx="13" cy="36.5" r="1" fill={pal.spot} />
                   </g>
 
-                  {/* Right Forewing + Hindwing */}
                   <g
                     ref={(el) => {
                       if (el) rightWingMapRef.current.set(c.id, el);
@@ -623,32 +609,15 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                     }}
                     style={{ transformOrigin: '24px 23px' }}
                   >
-                    <path
-                      d="M25 22 C32 8, 45 9, 43 20 C41.5 26.5, 32 25.5, 25 23.5 Z"
-                      fill={pal.fore}
-                      fillOpacity="0.9"
-                      stroke={pal.vein}
-                      strokeWidth="1"
-                    />
-                    <path
-                      d="M27 22 C32 14, 39.5 14.5, 38.5 20.5 C37.5 23.5, 31.5 23.5, 27 22.5 Z"
-                      fill={pal.foreInner}
-                      fillOpacity="0.72"
-                    />
-                    <path
-                      d="M25 24.5 C31.5 25.5, 40 31, 36.5 37.5 C33 43, 26.5 34.5, 25 26.5 Z"
-                      fill={pal.hind}
-                      fillOpacity="0.88"
-                      stroke={pal.vein}
-                      strokeWidth="0.95"
-                    />
+                    <path d="M25 22 C32 8, 45 9, 43 20 C41.5 26.5, 32 25.5, 25 23.5 Z" fill={pal.fore} fillOpacity="0.9" stroke={pal.vein} strokeWidth="1" />
+                    <path d="M27 22 C32 14, 39.5 14.5, 38.5 20.5 C37.5 23.5, 31.5 23.5, 27 22.5 Z" fill={pal.foreInner} fillOpacity="0.72" />
+                    <path d="M25 24.5 C31.5 25.5, 40 31, 36.5 37.5 C33 43, 26.5 34.5, 25 26.5 Z" fill={pal.hind} fillOpacity="0.88" stroke={pal.vein} strokeWidth="0.95" />
                     <path d="M26 22.5 L39 14 M26 23 L40.5 19 M26 25.5 L35.5 35" stroke={pal.vein} strokeOpacity="0.48" strokeWidth="0.7" />
                     <circle cx="40" cy="14" r="1.1" fill={pal.spot} />
                     <circle cx="40.5" cy="18.5" r="1" fill={pal.spot} />
                     <circle cx="35" cy="36.5" r="1" fill={pal.spot} />
                   </g>
 
-                  {/* Segmented Body & Delicate Curved Antennae */}
                   <ellipse cx="24" cy="22" rx="1.6" ry="3.2" fill="#3B231E" />
                   <ellipse cx="24" cy="29" rx="1.25" ry="5.2" fill="#4E312B" />
                   <circle cx="24" cy="17.8" r="1.5" fill="#2E1B17" />
@@ -671,12 +640,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                 style={{ left: 0, top: 0, width: c.sizePx, height: c.sizePx, opacity: 0 }}
                 className="pointer-events-none absolute will-change-[opacity,transform]"
               >
-                <svg
-                  viewBox="0 0 52 52"
-                  className="h-full w-full"
-                  fill="none"
-                >
-                  {/* Left Double Gossamer Wings */}
+                <svg viewBox="0 0 52 52" className="h-full w-full" fill="none">
                   <g
                     ref={(el) => {
                       if (el) leftWingMapRef.current.set(c.id, el);
@@ -684,23 +648,12 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                     }}
                     style={{ transformOrigin: '26px 20px' }}
                   >
-                    <path
-                      d="M25 18.5 C16 14, 3 13.5, 2.5 17.5 C2.2 21, 14 21, 25 20 Z"
-                      fill={pal.wing}
-                      stroke={pal.wingStroke}
-                      strokeWidth="0.75"
-                    />
-                    <path
-                      d="M25 21 C16 20.5, 4.5 23.5, 5.5 26.8 C6.5 29.5, 16.5 25.5, 25 22.5 Z"
-                      fill={pal.wing}
-                      stroke={pal.wingStroke}
-                      strokeWidth="0.75"
-                    />
+                    <path d="M25 18.5 C16 14, 3 13.5, 2.5 17.5 C2.2 21, 14 21, 25 20 Z" fill={pal.wing} stroke={pal.wingStroke} strokeWidth="0.75" />
+                    <path d="M25 21 C16 20.5, 4.5 23.5, 5.5 26.8 C6.5 29.5, 16.5 25.5, 25 22.5 Z" fill={pal.wing} stroke={pal.wingStroke} strokeWidth="0.75" />
                     <line x1="23" y1="18.5" x2="6" y2="17" stroke={pal.wingStroke} strokeOpacity="0.55" strokeWidth="0.5" />
                     <line x1="23" y1="21.5" x2="8" y2="25.5" stroke={pal.wingStroke} strokeOpacity="0.55" strokeWidth="0.5" />
                   </g>
 
-                  {/* Right Double Gossamer Wings */}
                   <g
                     ref={(el) => {
                       if (el) rightWingMapRef.current.set(c.id, el);
@@ -708,30 +661,14 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                     }}
                     style={{ transformOrigin: '26px 20px' }}
                   >
-                    <path
-                      d="M27 18.5 C36 14, 49 13.5, 49.5 17.5 C49.8 21, 38 21, 27 20 Z"
-                      fill={pal.wing}
-                      stroke={pal.wingStroke}
-                      strokeWidth="0.75"
-                    />
-                    <path
-                      d="M27 21 C36 20.5, 47.5 23.5, 46.5 26.8 C45.5 29.5, 35.5 25.5, 27 22.5 Z"
-                      fill={pal.wing}
-                      stroke={pal.wingStroke}
-                      strokeWidth="0.75"
-                    />
+                    <path d="M27 18.5 C36 14, 49 13.5, 49.5 17.5 C49.8 21, 38 21, 27 20 Z" fill={pal.wing} stroke={pal.wingStroke} strokeWidth="0.75" />
+                    <path d="M27 21 C36 20.5, 47.5 23.5, 46.5 26.8 C45.5 29.5, 35.5 25.5, 27 22.5 Z" fill={pal.wing} stroke={pal.wingStroke} strokeWidth="0.75" />
                     <line x1="29" y1="18.5" x2="46" y2="17" stroke={pal.wingStroke} strokeOpacity="0.55" strokeWidth="0.5" />
                     <line x1="29" y1="21.5" x2="44" y2="25.5" stroke={pal.wingStroke} strokeOpacity="0.55" strokeWidth="0.5" />
                   </g>
 
-                  {/* Slender Segmented Iridescent Dragonfly Body & Compound Eyes */}
                   <ellipse cx="26" cy="19.5" rx="2.1" ry="3.2" fill={pal.thorax} />
-                  <path
-                    d="M26 22.5 L26 44"
-                    stroke={pal.body}
-                    strokeWidth="2.1"
-                    strokeLinecap="round"
-                  />
+                  <path d="M26 22.5 L26 44" stroke={pal.body} strokeWidth="2.1" strokeLinecap="round" />
                   <line x1="25.2" y1="27" x2="26.8" y2="27" stroke="#FFFDF9" strokeOpacity="0.4" strokeWidth="0.6" />
                   <line x1="25.2" y1="31" x2="26.8" y2="31" stroke="#FFFDF9" strokeOpacity="0.4" strokeWidth="0.6" />
                   <line x1="25.2" y1="35" x2="26.8" y2="35" stroke="#FFFDF9" strokeOpacity="0.4" strokeWidth="0.6" />
@@ -743,7 +680,6 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
             );
           }
 
-          // Realistic Bioluminescent Firefly
           return (
             <div
               key={c.id}
@@ -754,16 +690,15 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
               style={{ left: 0, top: 0, width: c.sizePx, height: c.sizePx, opacity: 0 }}
               className="pointer-events-none absolute flex items-center justify-center will-change-[opacity,transform]"
             >
-              {/* Pulsing golden twilight abdomen glow */}
+              {/* Feathered glow without CSS blur() filter for zero overdraw */}
               <span
                 ref={(el) => {
                   if (el) fireflyGlowMapRef.current.set(c.id, el);
                   else fireflyGlowMapRef.current.delete(c.id);
                 }}
-                className="pointer-events-none absolute bottom-0 h-5 w-5 rounded-full bg-[radial-gradient(circle,rgba(255,250,210,0.95)_0%,rgba(255,208,92,0.58)_45%,transparent_76%)] blur-[2px]"
+                className="pointer-events-none absolute bottom-0 h-5 w-5 rounded-full bg-[radial-gradient(circle,rgba(255,250,210,0.92)_0%,rgba(255,208,92,0.48)_45%,transparent_76%)]"
               />
               <svg viewBox="0 0 28 28" className="relative h-full w-full" fill="none">
-                {/* Tiny fluttering translucent firefly wings */}
                 <g
                   ref={(el) => {
                     if (el) leftWingMapRef.current.set(c.id, el);
@@ -771,12 +706,7 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                   }}
                   style={{ transformOrigin: '14px 12px' }}
                 >
-                  <path
-                    d="M13.5 11.5 C9 8, 4.5 10.5, 6.5 14.5 C8 17, 11.5 15.5, 13.5 13 Z"
-                    fill="rgba(255,248,225,0.62)"
-                    stroke="#7D6256"
-                    strokeWidth="0.6"
-                  />
+                  <path d="M13.5 11.5 C9 8, 4.5 10.5, 6.5 14.5 C8 17, 11.5 15.5, 13.5 13 Z" fill="rgba(255,248,225,0.62)" stroke="#7D6256" strokeWidth="0.6" />
                 </g>
                 <g
                   ref={(el) => {
@@ -785,14 +715,8 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
                   }}
                   style={{ transformOrigin: '14px 12px' }}
                 >
-                  <path
-                    d="M14.5 11.5 C19 8, 23.5 10.5, 21.5 14.5 C20 17, 16.5 15.5, 14.5 13 Z"
-                    fill="rgba(255,248,225,0.62)"
-                    stroke="#7D6256"
-                    strokeWidth="0.6"
-                  />
+                  <path d="M14.5 11.5 C19 8, 23.5 10.5, 21.5 14.5 C20 17, 16.5 15.5, 14.5 13 Z" fill="rgba(255,248,225,0.62)" stroke="#7D6256" strokeWidth="0.6" />
                 </g>
-                {/* Head, thorax, fine antennae & glowing lantern tail */}
                 <circle cx="14" cy="9.2" r="1.4" fill="#46322B" />
                 <ellipse cx="14" cy="13" rx="1.6" ry="2.6" fill="#5A4038" />
                 <ellipse cx="14" cy="17.2" rx="1.7" ry="2.3" fill="#FFE78A" />
@@ -805,4 +729,3 @@ export const Part1InteractiveSky: React.FC<Part1InteractiveSkyProps> = React.mem
     </>
   );
 });
-

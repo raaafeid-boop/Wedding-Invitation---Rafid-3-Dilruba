@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface BridgeFloralArchProps {
-  progress: number;
+  progress?: number;
+  progressRef?: React.MutableRefObject<number>;
+  progressSubscribersRef?: React.MutableRefObject<Set<() => void>>;
 }
 
 function clamp01(v: number): number {
@@ -47,130 +49,211 @@ const ARCH_LEAVES = [
   { x: 308, y: 215, deg: 38, startAt: 0.08, fill: '#7D9E6E' },
 ];
 
-export const BridgeFloralArch: React.FC<BridgeFloralArchProps> = React.memo(({ progress }) => {
-  // Arch starts growing at 24% journey and reaches full bloom by 94%
-  const bloom = smoothstep(0.24, 0.94, progress);
-  if (bloom <= 0.005) return null;
+const VINE_LENGTH = 290;
 
-  const vineReveal = smoothstep(0, 0.72, bloom);
-  const crownGlow = smoothstep(0.55, 1, bloom);
-  const vineLength = 290;
-  const dashOffset = vineLength * (1 - vineReveal);
+export const BridgeFloralArch: React.FC<BridgeFloralArchProps> = React.memo(({
+  progress = 0,
+  progressRef,
+  progressSubscribersRef,
+}) => {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const haloRef = useRef<SVGEllipseElement>(null);
+  const stemRefs = useRef<Array<SVGPathElement | null>>([]);
+  const leafRefs = useRef<Array<SVGGElement | null>>([]);
+  const roseRefs = useRef<Array<SVGGElement | null>>([]);
+  const sparksRef = useRef<SVGGElement>(null);
+
+  useEffect(() => {
+    const updateArch = (p: number) => {
+      const bloom = smoothstep(0.24, 0.94, p);
+      if (rootRef.current) {
+        rootRef.current.style.opacity = bloom <= 0.005 ? '0' : smoothstep(0, 0.16, bloom).toFixed(3);
+      }
+      if (bloom <= 0.005) return;
+
+      const vineReveal = smoothstep(0, 0.72, bloom);
+      const crownGlow = smoothstep(0.55, 1, bloom);
+      const dashOffset = (VINE_LENGTH * (1 - vineReveal)).toFixed(2);
+
+      if (haloRef.current) {
+        haloRef.current.style.opacity = crownGlow.toFixed(3);
+      }
+      for (let i = 0; i < stemRefs.current.length; i++) {
+        const stem = stemRefs.current[i];
+        if (stem) stem.style.strokeDashoffset = dashOffset;
+      }
+
+      for (let i = 0; i < ARCH_LEAVES.length; i++) {
+        const leafEl = leafRefs.current[i];
+        if (!leafEl) continue;
+        const leaf = ARCH_LEAVES[i];
+        const s = smoothstep(leaf.startAt, Math.min(1, leaf.startAt + 0.25), bloom);
+        if (s <= 0.01) {
+          leafEl.style.opacity = '0';
+        } else {
+          leafEl.style.opacity = '1';
+          leafEl.style.transform = `rotate(${leaf.deg}deg) scale(${s.toFixed(3)})`;
+        }
+      }
+
+      for (let i = 0; i < ARCH_ROSES.length; i++) {
+        const roseEl = roseRefs.current[i];
+        if (!roseEl) continue;
+        const rose = ARCH_ROSES[i];
+        const s = smoothstep(rose.startAt, Math.min(1, rose.startAt + 0.28), bloom);
+        if (s <= 0.01) {
+          roseEl.style.opacity = '0';
+        } else {
+          roseEl.style.opacity = '1';
+          roseEl.style.transform = `scale(${s.toFixed(3)})`;
+        }
+      }
+
+      if (sparksRef.current) {
+        sparksRef.current.style.opacity = crownGlow > 0.05 ? crownGlow.toFixed(3) : '0';
+      }
+    };
+
+    if (progressRef && progressSubscribersRef) {
+      const onProgress = () => updateArch(progressRef.current);
+      onProgress();
+      const subs = progressSubscribersRef.current;
+      subs.add(onProgress);
+      return () => {
+        subs.delete(onProgress);
+      };
+    }
+
+    updateArch(progress);
+  }, [progress, progressRef, progressSubscribersRef]);
 
   return (
     <div
+      ref={rootRef}
       aria-hidden="true"
-      style={{ opacity: smoothstep(0, 0.16, bloom) }}
-      className="pointer-events-none absolute left-1/2 bottom-[calc(var(--bridge-h)*0.47)] z-[10] w-[clamp(172px,24vw,430px)] -translate-x-1/2 will-change-[opacity,transform]"
+      style={{ opacity: 0 }}
+      className="pointer-events-none absolute left-1/2 bottom-[calc(var(--bridge-h)*0.47)] z-[10] w-[clamp(172px,24vw,430px)] -translate-x-1/2 will-change-[opacity]"
     >
       <svg viewBox="0 0 360 280" className="block h-auto w-full overflow-visible" fill="none">
         <defs>
           <radialGradient id="bridgeArchCrownHalo" cx="50%" cy="30%" r="52%">
-            <stop offset="0%" stopColor="#FFF7DC" stopOpacity={0.85 * crownGlow} />
-            <stop offset="55%" stopColor="#F8C8D4" stopOpacity={0.34 * crownGlow} />
+            <stop offset="0%" stopColor="#FFF7DC" stopOpacity="0.85" />
+            <stop offset="55%" stopColor="#F8C8D4" stopOpacity="0.34" />
             <stop offset="100%" stopColor="#F8C8D4" stopOpacity="0" />
           </radialGradient>
         </defs>
 
         {/* Warm golden-rose crown radiance once the arch finishes blooming */}
-        <ellipse cx="180" cy="72" rx="126" ry="74" fill="url(#bridgeArchCrownHalo)" />
+        <ellipse
+          ref={haloRef}
+          cx="180"
+          cy="72"
+          rx="126"
+          ry="74"
+          fill="url(#bridgeArchCrownHalo)"
+          style={{ opacity: 0 }}
+        />
 
         {/* Left & Right Climbing Rosewood / Sage Arch Stems growing smoothly upward */}
         <path
+          ref={(el) => {
+            stemRefs.current[0] = el;
+          }}
           d="M 52 268 C 48 160, 74 42, 180 36"
           stroke="#759467"
           strokeWidth="4.6"
           strokeLinecap="round"
-          strokeDasharray={vineLength}
-          strokeDashoffset={dashOffset}
+          strokeDasharray={VINE_LENGTH}
+          style={{ strokeDashoffset: VINE_LENGTH }}
         />
         <path
+          ref={(el) => {
+            stemRefs.current[1] = el;
+          }}
           d="M 58 268 C 56 164, 82 52, 180 42"
           stroke="#98B589"
           strokeWidth="2.2"
           strokeLinecap="round"
-          strokeDasharray={vineLength}
-          strokeDashoffset={dashOffset}
+          strokeDasharray={VINE_LENGTH}
+          style={{ strokeDashoffset: VINE_LENGTH }}
           opacity="0.82"
         />
 
         <path
+          ref={(el) => {
+            stemRefs.current[2] = el;
+          }}
           d="M 308 268 C 312 160, 286 42, 180 36"
           stroke="#759467"
           strokeWidth="4.6"
           strokeLinecap="round"
-          strokeDasharray={vineLength}
-          strokeDashoffset={dashOffset}
+          strokeDasharray={VINE_LENGTH}
+          style={{ strokeDashoffset: VINE_LENGTH }}
         />
         <path
+          ref={(el) => {
+            stemRefs.current[3] = el;
+          }}
           d="M 302 268 C 304 164, 278 52, 180 42"
           stroke="#98B589"
           strokeWidth="2.2"
           strokeLinecap="round"
-          strokeDasharray={vineLength}
-          strokeDashoffset={dashOffset}
+          strokeDasharray={VINE_LENGTH}
+          style={{ strokeDashoffset: VINE_LENGTH }}
           opacity="0.82"
         />
 
         {/* Sage Leaves unfurling along the trellis */}
-        {ARCH_LEAVES.map((leaf, idx) => {
-          const s = smoothstep(leaf.startAt, Math.min(1, leaf.startAt + 0.25), bloom);
-          if (s <= 0.01) return null;
-          return (
+        {ARCH_LEAVES.map((leaf, idx) => (
+          <g key={`arch-leaf-${idx}`} transform={`translate(${leaf.x}, ${leaf.y})`}>
             <g
-              key={`arch-leaf-${idx}`}
-              transform={`translate(${leaf.x}, ${leaf.y}) rotate(${leaf.deg}) scale(${s.toFixed(3)})`}
+              ref={(el) => {
+                leafRefs.current[idx] = el;
+              }}
+              style={{ transformOrigin: '0px 0px', opacity: 0 }}
             >
-              <path
-                d="M 0 0 Q -9 -6 -16 0 Q -9 6 0 0 Z"
-                fill={leaf.fill}
-                opacity="0.92"
-              />
-              <path
-                d="M 0 0 Q 9 -6 16 0 Q 9 6 0 0 Z"
-                fill={leaf.fill}
-                opacity="0.84"
-              />
+              <path d="M 0 0 Q -9 -6 -16 0 Q -9 6 0 0 Z" fill={leaf.fill} opacity="0.92" />
+              <path d="M 0 0 Q 9 -6 16 0 Q 9 6 0 0 Z" fill={leaf.fill} opacity="0.84" />
             </g>
-          );
-        })}
+          </g>
+        ))}
 
         {/* Papercraft Roses blooming open sequentially from bridge rails up to the center crown */}
         {ARCH_ROSES.map((rose, idx) => {
-          const s = smoothstep(rose.startAt, Math.min(1, rose.startAt + 0.28), bloom);
-          if (s <= 0.01) return null;
-          const r = rose.r * s;
+          const r = rose.r;
           return (
             <g key={`arch-rose-${idx}`} transform={`translate(${rose.cx}, ${rose.cy})`}>
-              {/* Soft petal shadow */}
-              <circle cx="0" cy="2" r={r * 1.06} fill="rgba(110, 38, 56, 0.14)" />
-              {/* Outer layered petals */}
-              <circle cx={-r * 0.36} cy={-r * 0.16} r={r * 0.72} fill={rose.petal} />
-              <circle cx={r * 0.36} cy={-r * 0.14} r={r * 0.7} fill={rose.petal} />
-              <circle cx="0" cy={r * 0.28} r={r * 0.72} fill={rose.petal} />
-              {/* Inner luminous swirl */}
-              <circle cx="0" cy="0" r={r * 0.56} fill={rose.inner} />
-              <path
-                d={`M ${(-r * 0.25).toFixed(2)} ${(-r * 0.1).toFixed(2)} C ${(r * 0.12).toFixed(2)} ${(-r * 0.34).toFixed(2)}, ${(r * 0.32).toFixed(2)} ${(r * 0.16).toFixed(2)}, 0 ${(r * 0.22).toFixed(2)}`}
-                stroke="#FFFDF9"
-                strokeOpacity="0.65"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-              />
+              <g
+                ref={(el) => {
+                  roseRefs.current[idx] = el;
+                }}
+                style={{ transformOrigin: '0px 0px', opacity: 0 }}
+              >
+                <circle cx="0" cy="2" r={r * 1.06} fill="rgba(110, 38, 56, 0.14)" />
+                <circle cx={-r * 0.36} cy={-r * 0.16} r={r * 0.72} fill={rose.petal} />
+                <circle cx={r * 0.36} cy={-r * 0.14} r={r * 0.7} fill={rose.petal} />
+                <circle cx="0" cy={r * 0.28} r={r * 0.72} fill={rose.petal} />
+                <circle cx="0" cy="0" r={r * 0.56} fill={rose.inner} />
+                <path
+                  d={`M ${(-r * 0.25).toFixed(2)} ${(-r * 0.1).toFixed(2)} C ${(r * 0.12).toFixed(2)} ${(-r * 0.34).toFixed(2)}, ${(r * 0.32).toFixed(2)} ${(r * 0.16).toFixed(2)}, 0 ${(r * 0.22).toFixed(2)}`}
+                  stroke="#FFFDF9"
+                  strokeOpacity="0.65"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                />
+              </g>
             </g>
           );
         })}
 
         {/* Delicate golden fairy-sparks twinkling around the blooming arch crown */}
-        {crownGlow > 0.05 && (
-          <g opacity={crownGlow}>
-            <circle cx="152" cy="54" r="2.2" fill="#FFF7D4" />
-            <circle cx="208" cy="54" r="2.2" fill="#FFF7D4" />
-            <circle cx="180" cy="18" r="2.6" fill="#FFE79E" />
-            <circle cx="114" cy="68" r="1.9" fill="#FFF7D4" />
-            <circle cx="246" cy="68" r="1.9" fill="#FFF7D4" />
-          </g>
-        )}
+        <g ref={sparksRef} style={{ opacity: 0 }}>
+          <circle cx="152" cy="54" r="2.2" fill="#FFF7D4" />
+          <circle cx="208" cy="54" r="2.2" fill="#FFF7D4" />
+          <circle cx="180" cy="18" r="2.6" fill="#FFE79E" />
+          <circle cx="114" cy="68" r="1.9" fill="#FFF7D4" />
+          <circle cx="246" cy="68" r="1.9" fill="#FFF7D4" />
+        </g>
       </svg>
     </div>
   );

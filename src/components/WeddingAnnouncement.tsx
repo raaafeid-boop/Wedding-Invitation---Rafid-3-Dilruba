@@ -7,6 +7,7 @@ import {
   type GuestRecord,
   type SharedBlessing,
 } from './ShowerOfBlessings';
+import { type SentBlessingReceipt } from '../utils/lanternThemes';
 
 const VENUE_MAPS_URL =
   'https://www.google.com/maps/place/26,+Baily+Road,+26+Bailey+Rd,+Dhaka+1000/@23.7425616,90.4044848,272m/data=!3m1!1e3!4m6!3m5!1s0x3755b88db25688dd:0x882f0bac363f9b01!8m2!3d23.7427367!4d90.4050927!16s%2Fg%2F11hb1th2wv?entry=ttu&g_ep=EgoyMDI2MTEzMC4wIKXMDSoASAFQAw%3D%3D';
@@ -19,7 +20,9 @@ interface WeddingAnnouncementProps {
   currentGuestProfile: GuestRecord | null;
   user: User | null;
   authReady: boolean;
-  onSendWish: (text: string, sender: string, phone?: string) => Promise<void>;
+  onSendWish: (text: string, sender: string, phone?: string) => Promise<SentBlessingReceipt | void>;
+  onPreviewKeepsake: (blessing: SentBlessingReceipt) => void;
+  onLaunchSkyLantern: (blessing: SentBlessingReceipt) => void;
   onDeleteWish: (blessingId: string) => Promise<void>;
   onDeleteGuest: (guestId: string) => Promise<void>;
   onImportLegacyBlessings: () => Promise<void>;
@@ -38,6 +41,8 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   user,
   authReady,
   onSendWish,
+  onPreviewKeepsake,
+  onLaunchSkyLantern,
   onDeleteWish,
   onDeleteGuest,
   onImportLegacyBlessings,
@@ -57,7 +62,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
     >
       <div
         data-lantern-avoid="true"
-        className="relative mx-auto overflow-hidden rounded-[28px] border border-[#D8B48A]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F0] to-[#FBF1E8] p-6 sm:p-10 text-center shadow-[0_24px_60px_-16px_rgba(122,28,56,0.16)] select-text"
+        className="relative mx-auto overflow-hidden rounded-[28px] border border-[#D8B48A]/60 bg-gradient-to-b from-[#FFFDF9] via-[#FDF7F0] to-[#FBF1E8] p-6 sm:p-10 text-center shadow-[0_24px_60px_-16px_rgba(122,28,56,0.16)] select-none"
       >
         {/* Inner delicate champagne frame */}
         <div
@@ -168,6 +173,8 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           user={user}
           authReady={authReady}
           onSendWish={onSendWish}
+          onPreviewKeepsake={onPreviewKeepsake}
+          onLaunchSkyLantern={onLaunchSkyLantern}
           onDeleteWish={onDeleteWish}
           onDeleteGuest={onDeleteGuest}
           onImportLegacyBlessings={onImportLegacyBlessings}

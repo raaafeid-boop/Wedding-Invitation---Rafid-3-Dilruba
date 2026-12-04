@@ -100,7 +100,7 @@ export function primeWebAudio(): void {
   }
 }
 
-let currentWebVolume = 0.78;
+let currentWebVolume = 0.3;
 let isWebMuted = false;
 
 function syncBusGain(): void {
@@ -242,8 +242,9 @@ export function playBlessingChime(enabled: boolean): void {
   withRunningAudio((ctx, bus) => {
     const now = ctx.currentTime + 0.005;
     try {
-      playHarpPluck(ctx, bus, 659.25, now, 0.052, 0.9); // E5
-      playHarpPluck(ctx, bus, 1046.5, now + 0.09, 0.046, 1.25); // C6
+      playHarpPluck(ctx, bus, 659.25, now, 0.095, 0.95); // E5
+      playHarpPluck(ctx, bus, 880.0, now + 0.065, 0.085, 1.1); // A5
+      playHarpPluck(ctx, bus, 1046.5, now + 0.13, 0.09, 1.35); // C6
     } catch {
       // Ignore Web Audio policy errors
     }

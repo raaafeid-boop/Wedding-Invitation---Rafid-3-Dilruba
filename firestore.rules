@@ -36,7 +36,7 @@ service cloud.firestore {
 
     function isValidBlessing(data) {
       return data.keys().hasAll(['text', 'sender', 'colorIndex', 'authorId', 'createdAt'])
-        && data.keys().hasOnly(['text', 'sender', 'colorIndex', 'authorId', 'createdAt'])
+        && data.keys().hasOnly(['text', 'sender', 'colorIndex', 'authorId', 'createdAt', 'heartCount', 'lastHeartAt'])
         && data.text is string
         && data.text.size() >= 1
         && data.text.size() <= 500
@@ -48,8 +48,9 @@ service cloud.firestore {
         && data.colorIndex <= 5
         && data.authorId is string
         && isValidId(data.authorId)
-        && data.authorId == request.auth.uid
-        && data.createdAt == request.time;
+        && data.createdAt is timestamp
+        && (!('heartCount' in data) || (data.heartCount is int && data.heartCount >= 0 && data.heartCount <= 1000000))
+        && (!('lastHeartAt' in data) || data.lastHeartAt is timestamp);
     }
 
     function isValidGuest(data) {
@@ -76,15 +77,31 @@ service cloud.firestore {
     }
 
     match /blessings/{blessingId} {
-      // Public wedding blessings guestbook (no PII: only wish text, display name, colorIndex, authorId, timestamp)
+      // Public wedding blessings guestbook (no PII: only wish text, display name, colorIndex, authorId, timestamp, reactions)
       allow get: if isValidId(blessingId);
       allow list: if true;
 
       allow create: if isVerifiedUser()
         && isValidId(blessingId)
-        && isValidBlessing(incoming());
+        && isValidBlessing(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (!('heartCount' in incoming()) || incoming().heartCount == 0)
+        && !('lastHeartAt' in incoming());
 
-      allow update: if false;
+      allow update: if isVerifiedUser()
+        && isValidId(blessingId)
+        && isValidBlessing(incoming())
+        && incoming().text == existing().text
+        && incoming().sender == existing().sender
+        && incoming().colorIndex == existing().colorIndex
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && 'heartCount' in incoming()
+        && 'lastHeartAt' in incoming()
+        && incoming().heartCount == ((('heartCount' in existing()) && (existing().heartCount is int)) ? existing().heartCount : 0) + 1
+        && incoming().lastHeartAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['heartCount', 'lastHeartAt']);
 
       allow delete: if isAdmin() && isValidId(blessingId);
     }
