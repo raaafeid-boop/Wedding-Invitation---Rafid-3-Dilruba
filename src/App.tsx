@@ -89,7 +89,7 @@ const PART1_MAX_VOLUME = 1;
 const REUNION_MAX_VOLUME = 1;
 
 const HUGGING_COUPLE_SRC = `${import.meta.env.BASE_URL}assets/aistudio/cut-out-the-papercraft-couple-cutout-fro__kOB9RqzWd6gYTAGy3-QNA_PqWMST7YSL-rgJ29V5wLKQ_cover_ae5e7b09.png`;
-const PART1_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/atlasaudio-love-romantic-631207_9c8670fd.mp3`;
+const PART1_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Koi_Pond_Morning_eee814c5.mp3`;
 const REUNION_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Moonlight_Pentatonic_39faa415.mp3`;
 
 const GROOM_QUIPS = [

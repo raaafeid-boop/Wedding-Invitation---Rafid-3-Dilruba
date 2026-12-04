@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Heart, Sparkles, X } from 'lucide-react';
 import { LANTERN_THEMES } from '../utils/lanternThemes';
+import { RealisticSkyLantern } from './RealisticSkyLantern';
 
 export interface FloatingBlessing {
   id: number;
@@ -737,15 +738,14 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
                         className="animate-lantern-shimmer-ring absolute -inset-3 rounded-full"
                       />
                       <span
-                        style={{ '--hx': '-14px', '--hy': '-34px' } as React.CSSProperties}
+                        style={{ '--bx': '-14px' } as React.CSSProperties}
                         className="animate-lantern-heart-burst absolute -top-1 text-xs text-[#F26B8A] drop-shadow-[0_0_6px_rgba(255,220,160,0.9)]"
                       >
                         ♥
                       </span>
                       <span
                         style={{
-                          '--hx': '15px',
-                          '--hy': '-40px',
+                          '--bx': '15px',
                           animationDelay: '0.12s',
                         } as React.CSSProperties}
                         className="animate-lantern-heart-burst absolute -top-1 text-[11px] text-[#FFD98E] drop-shadow-[0_0_6px_rgba(255,220,160,0.9)]"
@@ -754,8 +754,7 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
                       </span>
                       <span
                         style={{
-                          '--hx': '2px',
-                          '--hy': '-48px',
+                          '--bx': '2px',
                           animationDelay: '0.24s',
                         } as React.CSSProperties}
                         className="animate-lantern-heart-burst absolute -top-2 text-sm text-[#FF9AB2] drop-shadow-[0_0_6px_rgba(255,220,160,0.9)]"
@@ -765,76 +764,12 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
                     </span>
                   )}
 
-                  <svg
-                    viewBox="0 0 40 48"
-                    className="relative h-9 w-8 sm:h-10 sm:w-9 2xl:h-12 2xl:w-11 transition-transform duration-200 group-hover:scale-105"
-                    fill="none"
-                  >
-                    <defs>
-                      <linearGradient
-                        id={`lanternPaper-${item.id}`}
-                        x1="20"
-                        y1="3"
-                        x2="20"
-                        y2="38"
-                        gradientUnits="userSpaceOnUse"
-                      >
-                        <stop offset="0%" stopColor={theme.top} stopOpacity="0.76" />
-                        <stop offset="55%" stopColor={theme.mid} stopOpacity="0.58" />
-                        <stop offset="100%" stopColor={theme.bottom} stopOpacity="0.72" />
-                      </linearGradient>
-                      <radialGradient id={`lanternFlame-${item.id}`} cx="50%" cy="50%" r="50%">
-                        <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.82" />
-                        <stop offset="55%" stopColor="#FFF5C8" stopOpacity="0.45" />
-                        <stop offset="100%" stopColor="#FFF5C8" stopOpacity="0" />
-                      </radialGradient>
-                    </defs>
-
-                    <path
-                      d="M7 13C7 6.8 12.6 3 20 3C27.4 3 33 6.8 33 13L29.2 34.5C28.7 37.1 24.8 39 20 39C15.2 39 11.3 37.1 10.8 34.5L7 13Z"
-                      fill={`url(#lanternPaper-${item.id})`}
-                      stroke="rgba(255,255,255,0.68)"
-                      strokeWidth="1.25"
-                    />
-                    <path
-                      d="M7 13C7 6.8 12.6 3 20 3C27.4 3 33 6.8 33 13L29.2 34.5C28.7 37.1 24.8 39 20 39C15.2 39 11.3 37.1 10.8 34.5L7 13Z"
-                      stroke={theme.stroke}
-                      strokeOpacity="0.52"
-                      strokeWidth="0.9"
-                    />
-                    <path
-                      d="M11 10.5C9.7 13.5 10.4 22.5 12 31"
-                      stroke="rgba(255,255,255,0.72)"
-                      strokeWidth="1.35"
-                      strokeLinecap="round"
-                    />
-                    <path
-                      d="M14.5 4.2C13 14 13.4 26 15.2 38"
-                      stroke={theme.rib}
-                      strokeOpacity="0.42"
-                      strokeWidth="0.85"
-                    />
-                    <path
-                      d="M25.5 4.2C27 14 26.6 26 24.8 38"
-                      stroke={theme.rib}
-                      strokeOpacity="0.42"
-                      strokeWidth="0.85"
-                    />
-                    <circle cx="20" cy="24" r="8" fill={`url(#lanternFlame-${item.id})`} />
-                    <ellipse cx="20" cy="26.5" rx="2.3" ry="3.4" fill="#FFFDF8" opacity="0.72" />
-                    <ellipse cx="20" cy="37.2" rx="7.2" ry="2.1" fill={theme.rim} fillOpacity="0.88" />
-                    <line
-                      x1="20"
-                      y1="39.2"
-                      x2="20"
-                      y2="44.5"
-                      stroke={theme.stroke}
-                      strokeOpacity="0.75"
-                      strokeWidth="1.2"
-                      strokeLinecap="round"
-                    />
-                    <circle cx="20" cy="45.2" r="1.4" fill="#E3B36C" fillOpacity="0.88" />
-                  </svg>
+                  <RealisticSkyLantern
+                    theme={theme}
+                    showHangingCord
+                    intenseGlow={lightsOff}
+                    className="relative h-11 w-9 sm:h-12 sm:w-10 2xl:h-14 2xl:w-12 transition-transform duration-200 group-hover:scale-105"
+                  />
                 </div>
 
                 {/* Frosted gradient glass tag without expensive moving backdrop-filter */}
@@ -937,16 +872,11 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
                     className="animate-lantern-shimmer-ring pointer-events-none absolute -inset-1 rounded-full"
                   />
                 )}
-                <svg viewBox="0 0 40 48" className="relative h-14 w-12 drop-shadow-[0_6px_14px_rgba(227,143,76,0.42)]" fill="none" aria-hidden="true">
-                  <path
-                    d="M7 13C7 6.8 12.6 3 20 3C27.4 3 33 6.8 33 13L29.2 34.5C28.7 37.1 24.8 39 20 39C15.2 39 11.3 37.1 10.8 34.5L7 13Z"
-                    fill={modalTheme.mid}
-                    stroke={modalTheme.stroke}
-                    strokeWidth="1.4"
-                  />
-                  <ellipse cx="20" cy="25" rx="3" ry="4.2" fill="#FFFDF8" opacity="0.95" className="animate-candle-flicker" />
-                  <ellipse cx="20" cy="37.2" rx="7.2" ry="2.1" fill={modalTheme.rim} />
-                </svg>
+                <RealisticSkyLantern
+                  theme={modalTheme}
+                  intenseGlow
+                  className="relative h-18 w-16 drop-shadow-[0_8px_16px_rgba(227,143,76,0.45)]"
+                />
               </span>
             </div>
 

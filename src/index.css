@@ -367,7 +367,8 @@
 }
 
 .animate-candle-flicker {
-  transform-origin: 50% 80%;
+  transform-box: fill-box;
+  transform-origin: 50% 90%;
   animation: candleFlicker 2.3s ease-in-out infinite;
 }
 
@@ -594,29 +595,6 @@
   animation: treeCanopyRustle 1.15s cubic-bezier(0.22, 1, 0.36, 1) 1;
 }
 
-@keyframes skyLanternRise {
-  0% {
-    opacity: 0;
-    transform: translate3d(-50%, 34dvh, 0) scale(0.72) rotate(-2deg);
-  }
-  12% {
-    opacity: 1;
-    transform: translate3d(-50%, 16dvh, 0) scale(1.04) rotate(1.5deg);
-  }
-  42% {
-    opacity: 1;
-    transform: translate3d(calc(-50% + 14px), -14dvh, 0) scale(0.96) rotate(-1.8deg);
-  }
-  74% {
-    opacity: 0.96;
-    transform: translate3d(calc(-50% - 10px), -48dvh, 0) scale(0.76) rotate(1.4deg);
-  }
-  100% {
-    opacity: 0;
-    transform: translate3d(-50%, -82dvh, 0) scale(0.46) rotate(0deg);
-  }
-}
-
 @keyframes lanternShimmerRing {
   0% {
     opacity: 0.92;
@@ -645,10 +623,6 @@
     opacity: 0;
     transform: translate3d(calc(var(--bx, 6px) * 1.7), -54px, 0) scale(0.72);
   }
-}
-
-.animate-sky-lantern-rise {
-  animation: skyLanternRise 4.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-lantern-shimmer-ring {
@@ -692,7 +666,6 @@
   .animate-mist-drift-slow,
   .animate-mist-drift-reverse,
   .animate-tree-sway,
-  .animate-sky-lantern-rise,
   .animate-lantern-shimmer-ring,
   .animate-lantern-heart-burst {
     animation: none !important;

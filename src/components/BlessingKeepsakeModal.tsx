@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Flame, Heart, Share2, X } from 'lucide-react';
 import { LANTERN_THEMES, type SentBlessingReceipt } from '../utils/lanternThemes';
+import { RealisticSkyLantern } from './RealisticSkyLantern';
 
 interface BlessingKeepsakeModalProps {
   blessing: SentBlessingReceipt | null;
@@ -39,6 +40,63 @@ function wrapCanvasLines(
   return lines;
 }
 
+function measureTrackedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  spacingPx: number
+): number {
+  const chars = Array.from(text);
+  if (chars.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    total += ctx.measureText(chars[i]).width;
+    if (i < chars.length - 1) total += spacingPx;
+  }
+  return total;
+}
+
+function drawTrackedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  anchorX: number,
+  y: number,
+  spacingPx: number,
+  align: 'left' | 'right'
+): void {
+  const chars = Array.from(text);
+  const totalWidth = measureTrackedText(ctx, text, spacingPx);
+  const prevAlign = ctx.textAlign;
+  ctx.textAlign = 'left';
+  let cursorX = align === 'right' ? anchorX - totalWidth : anchorX;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    ctx.fillText(ch, cursorX, y);
+    cursorX += ctx.measureText(ch).width + spacingPx;
+  }
+  ctx.textAlign = prevAlign;
+}
+
+function drawVectorHeart(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  fillStyle: string
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = fillStyle;
+  ctx.beginPath();
+  ctx.moveTo(0, size * 0.42);
+  ctx.bezierCurveTo(-size * 0.14, size * 0.12, -size * 0.62, -size * 0.04, -size * 0.62, -size * 0.36);
+  ctx.bezierCurveTo(-size * 0.62, -size * 0.64, -size * 0.24, -size * 0.72, 0, -size * 0.44);
+  ctx.bezierCurveTo(size * 0.24, -size * 0.72, size * 0.62, -size * 0.64, size * 0.62, -size * 0.36);
+  ctx.bezierCurveTo(size * 0.62, -size * 0.04, size * 0.14, size * 0.12, 0, size * 0.42);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 async function renderKeepsakePngBlob(blessing: SentBlessingReceipt): Promise<Blob> {
   if (document.fonts?.ready) {
     await document.fonts.ready.catch(() => {});
@@ -71,57 +129,184 @@ async function renderKeepsakePngBlob(blessing: SentBlessingReceipt): Promise<Blo
   ctx.lineWidth = 1.5;
   ctx.strokeRect(66, 66, width - 132, height - 132);
 
-  // Soft lantern halo
-  const halo = ctx.createRadialGradient(width / 2, 275, 16, width / 2, 275, 155);
-  halo.addColorStop(0, 'rgba(255, 240, 200, 0.9)');
-  halo.addColorStop(0.55, theme.halo);
+  // Soft warm atmospheric halo behind lantern
+  const halo = ctx.createRadialGradient(width / 2, 275, 18, width / 2, 275, 172);
+  halo.addColorStop(0, 'rgba(255, 240, 198, 0.92)');
+  halo.addColorStop(0.52, theme.halo);
   halo.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(width / 2, 275, 155, 0, Math.PI * 2);
+  ctx.arc(width / 2, 275, 172, 0, Math.PI * 2);
   ctx.fill();
 
-  // Draw glowing papercraft lantern
+  // Draw realistic glowing rice-paper sky lantern
   ctx.save();
-  ctx.translate(width / 2, 185);
-  const paperGrad = ctx.createLinearGradient(0, 0, 0, 156);
-  paperGrad.addColorStop(0, theme.top);
-  paperGrad.addColorStop(0.55, theme.mid);
-  paperGrad.addColorStop(1, theme.bottom);
+  ctx.translate(width / 2, 175);
 
+  const traceBody = () => {
+    ctx.beginPath();
+    ctx.moveTo(-64, 58);
+    ctx.bezierCurveTo(-66, 18, -36, 0, 0, 0);
+    ctx.bezierCurveTo(36, 0, 66, 18, 64, 58);
+    ctx.lineTo(42, 156);
+    ctx.bezierCurveTo(40, 166, 20, 172, 0, 172);
+    ctx.bezierCurveTo(-20, 172, -40, 166, -42, 156);
+    ctx.closePath();
+  };
+
+  // Downward golden light spill beneath open mouth
+  const mouthSpill = ctx.createRadialGradient(0, 174, 4, 0, 174, 52);
+  mouthSpill.addColorStop(0, 'rgba(255, 244, 205, 0.78)');
+  mouthSpill.addColorStop(0.6, 'rgba(255, 184, 92, 0.22)');
+  mouthSpill.addColorStop(1, 'rgba(255, 184, 92, 0)');
+  ctx.fillStyle = mouthSpill;
   ctx.beginPath();
-  ctx.moveTo(-62, 42);
-  ctx.bezierCurveTo(-62, 14, -34, 0, 0, 0);
-  ctx.bezierCurveTo(34, 0, 62, 14, 62, 42);
-  ctx.lineTo(44, 142);
-  ctx.bezierCurveTo(42, 155, 22, 162, 0, 162);
-  ctx.bezierCurveTo(-22, 162, -42, 155, -44, 142);
-  ctx.closePath();
+  ctx.ellipse(0, 174, 52, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Base rice-paper gradient (warmer & brighter near lower candle heat)
+  traceBody();
+  const paperGrad = ctx.createLinearGradient(0, 0, 0, 172);
+  paperGrad.addColorStop(0, theme.bottom);
+  paperGrad.addColorStop(0.48, theme.mid);
+  paperGrad.addColorStop(0.86, theme.top);
+  paperGrad.addColorStop(1, '#FFE6AE');
   ctx.fillStyle = paperGrad;
   ctx.fill();
-  ctx.lineWidth = 2.5;
+
+  // Internal candle heat bloom radiating through stretched rice paper
+  ctx.save();
+  traceBody();
+  ctx.clip();
+
+  const innerHeat = ctx.createRadialGradient(0, 126, 6, 0, 122, 118);
+  innerHeat.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+  innerHeat.addColorStop(0.32, 'rgba(255, 231, 163, 0.68)');
+  innerHeat.addColorStop(0.7, 'rgba(255, 212, 150, 0.16)');
+  innerHeat.addColorStop(1, 'rgba(255, 212, 150, 0)');
+  ctx.fillStyle = innerHeat;
+  ctx.fillRect(-70, 0, 140, 175);
+
+  // Subtle 3D cylindrical side shading
+  const sideFacet = ctx.createLinearGradient(-64, 80, 64, 80);
+  sideFacet.addColorStop(0, 'rgba(255, 255, 255, 0.28)');
+  sideFacet.addColorStop(0.24, 'rgba(255, 255, 255, 0.06)');
+  sideFacet.addColorStop(0.68, 'rgba(0, 0, 0, 0)');
+  sideFacet.addColorStop(1, 'rgba(85, 36, 20, 0.16)');
+  ctx.fillStyle = sideFacet;
+  ctx.fillRect(-70, 0, 140, 175);
+
+  // Horizontal rice-paper glued seams
+  ctx.strokeStyle = theme.rib;
+  ctx.globalAlpha = 0.24;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-63, 56);
+  ctx.quadraticCurveTo(0, 68, 63, 56);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-52, 108);
+  ctx.quadraticCurveTo(0, 119, 52, 108);
+  ctx.stroke();
+
+  // Vertical curved bamboo frame ribs
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-31, 6);
+  ctx.bezierCurveTo(-39, 52, -37, 110, -27, 169);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(31, 6);
+  ctx.bezierCurveTo(39, 52, 37, 110, 27, 169);
+  ctx.stroke();
+
+  ctx.globalAlpha = 0.26;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 172);
+  ctx.stroke();
+
+  // Crisp left fold highlight
+  ctx.globalAlpha = 0.58;
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-53, 42);
+  ctx.bezierCurveTo(-56, 62, -51, 98, -42, 138);
+  ctx.stroke();
+  ctx.restore();
+
+  // Outer silhouette border
+  traceBody();
+  ctx.lineWidth = 2.2;
   ctx.strokeStyle = theme.stroke;
   ctx.stroke();
 
-  // Flame
-  const flameGlow = ctx.createRadialGradient(0, 108, 4, 0, 108, 36);
-  flameGlow.addColorStop(0, '#FFFFFF');
-  flameGlow.addColorStop(0.6, 'rgba(255, 242, 190, 0.65)');
-  flameGlow.addColorStop(1, 'rgba(255, 242, 190, 0)');
-  ctx.fillStyle = flameGlow;
-  ctx.beginPath();
-  ctx.arc(0, 108, 36, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#FFFDF8';
-  ctx.beginPath();
-  ctx.ellipse(0, 114, 9, 15, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Rim & tassel
+  // Open bamboo burner ring & glowing dark inner throat
   ctx.fillStyle = theme.rim;
   ctx.beginPath();
-  ctx.ellipse(0, 155, 32, 8, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 164, 41, 10.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const throatGrad = ctx.createRadialGradient(0, 164, 2, 0, 164, 34);
+  throatGrad.addColorStop(0, 'rgba(255, 244, 208, 0.96)');
+  throatGrad.addColorStop(0.58, 'rgba(140, 61, 24, 0.9)');
+  throatGrad.addColorStop(1, 'rgba(59, 26, 13, 0.96)');
+  ctx.fillStyle = throatGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 164, 34, 7.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crossed thin metal burner wires + wax fuel cell
+  ctx.strokeStyle = 'rgba(77, 41, 24, 0.85)';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(-32, 162.5);
+  ctx.lineTo(32, 165.5);
+  ctx.moveTo(-32, 165.5);
+  ctx.lineTo(32, 162.5);
+  ctx.stroke();
+
+  ctx.fillStyle = '#462212';
+  ctx.fillRect(-7, 155, 14, 8);
+
+  // Layered realistic teardrop flame
+  const flameHalo = ctx.createRadialGradient(0, 136, 4, 0, 136, 34);
+  flameHalo.addColorStop(0, '#FFFFFF');
+  flameHalo.addColorStop(0.45, 'rgba(255, 224, 130, 0.72)');
+  flameHalo.addColorStop(1, 'rgba(255, 158, 61, 0)');
+  ctx.fillStyle = flameHalo;
+  ctx.beginPath();
+  ctx.arc(0, 136, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 173, 59, 0.78)';
+  ctx.beginPath();
+  ctx.moveTo(0, 114);
+  ctx.bezierCurveTo(10, 129, 13, 143, 10, 152);
+  ctx.bezierCurveTo(7.5, 158, 3.5, 160, 0, 160);
+  ctx.bezierCurveTo(-3.5, 160, -7.5, 158, -10, 152);
+  ctx.bezierCurveTo(-13, 143, -10, 129, 0, 114);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 228, 145, 0.95)';
+  ctx.beginPath();
+  ctx.moveTo(0, 122);
+  ctx.bezierCurveTo(6.5, 133, 8.5, 144, 6.5, 151);
+  ctx.bezierCurveTo(4.8, 156, 2.2, 157.5, 0, 157.5);
+  ctx.bezierCurveTo(-2.2, 157.5, -4.8, 156, -6.5, 151);
+  ctx.bezierCurveTo(-8.5, 144, -6.5, 133, 0, 122);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.ellipse(0, 146, 4, 8.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
@@ -129,11 +314,20 @@ async function renderKeepsakePngBlob(blessing: SentBlessingReceipt): Promise<Blo
   ctx.textAlign = 'center';
   ctx.fillStyle = '#9C2144';
   ctx.font = '600 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('A WEDDING BLESSING FOR', width / 2, 430);
+  ctx.fillText('A Wedding Blessing For', width / 2, 424);
 
+  // Dead-center Heart + optically balanced "Rafid ♥ Dilruba" lockup
   ctx.fillStyle = '#7A1C38';
-  ctx.font = 'italic 600 74px "Cormorant Garamond", Georgia, serif';
-  ctx.fillText('Rafid  ♥  Dilruba', width / 2, 515);
+  ctx.font = 'italic 600 76px "Cormorant Garamond", Georgia, serif';
+  const dilrubaTracking = 1.6;
+  const dilrubaW = measureTrackedText(ctx, 'Dilruba', dilrubaTracking);
+  const rafidRawW = measureTrackedText(ctx, 'Rafid', 0);
+  const rafidTracking = Math.min(13.5, Math.max(8, ((dilrubaW - rafidRawW) / 4) * 0.85));
+  const heartGap = 32;
+
+  drawVectorHeart(ctx, width / 2, 494, 24, '#A6264B');
+  drawTrackedText(ctx, 'Rafid', width / 2 - heartGap, 514, rafidTracking, 'right');
+  drawTrackedText(ctx, 'Dilruba', width / 2 + heartGap, 514, dilrubaTracking, 'left');
 
   // Ornamental divider
   ctx.strokeStyle = 'rgba(201, 152, 112, 0.75)';
@@ -291,35 +485,47 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        {/* Illuminated Keepsake Lantern */}
-        <div className="relative mx-auto flex h-20 w-20 items-center justify-center">
+        {/* Illuminated Realistic Rice-Paper Lantern */}
+        <div className="relative mx-auto flex h-24 w-24 items-center justify-center">
           <span
             aria-hidden="true"
             style={{
-              background: `radial-gradient(circle, rgba(255,244,210,0.85) 0%, ${theme.halo} 54%, transparent 76%)`,
+              background: `radial-gradient(circle, rgba(255,240,194,0.9) 0%, ${theme.halo} 54%, transparent 76%)`,
             }}
             className="absolute inset-0 -m-3 rounded-full"
           />
-          <svg viewBox="0 0 40 48" className="relative h-14 w-12" fill="none" aria-hidden="true">
-            <path
-              d="M7 13C7 6.8 12.6 3 20 3C27.4 3 33 6.8 33 13L29.2 34.5C28.7 37.1 24.8 39 20 39C15.2 39 11.3 37.1 10.8 34.5L7 13Z"
-              fill={theme.mid}
-              stroke={theme.stroke}
-              strokeWidth="1.4"
-            />
-            <ellipse cx="20" cy="25" rx="3" ry="4.2" fill="#FFFDF8" opacity="0.95" />
-            <ellipse cx="20" cy="37.2" rx="7.2" ry="2.1" fill={theme.rim} />
-          </svg>
+          <RealisticSkyLantern
+            theme={theme}
+            intenseGlow
+            className="relative h-20 w-18 drop-shadow-[0_10px_18px_rgba(227,143,76,0.42)]"
+          />
         </div>
 
-        <p className="relative mt-2 font-sans text-[11px] font-semibold tracking-[0.16em] text-[#A6264B]">
-          CELEBRATORY KEEPSAKE
+        <p className="relative mt-1.5 font-sans text-xs font-semibold tracking-[0.12em] text-[#A6264B]">
+          Celebratory Keepsake
         </p>
-        <p className="relative mt-1 flex items-center justify-center gap-2 font-serif text-2xl sm:text-3xl italic font-semibold text-[#7A1C38]">
-          <span>Rafid</span>
-          <Heart className="h-4 w-4 fill-[#A6264B] text-[#A6264B]" aria-hidden="true" />
-          <span>Dilruba</span>
-        </p>
+
+        {/* Dead-center Heart; optical tracking balances Rafid (5) with Dilruba (7) */}
+        <div className="relative mt-1.5 grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 font-serif text-[1.7rem] sm:text-[2.1rem] italic font-semibold leading-tight text-[#7A1C38]">
+          <span className="text-right tracking-[0.14em] mr-[-0.12em]">
+            Rafid
+          </span>
+          <span className="inline-flex items-center justify-center pt-0.5">
+            <Heart className="h-4 w-4 sm:h-[18px] sm:w-[18px] fill-[#A6264B] text-[#A6264B]" aria-hidden="true" />
+          </span>
+          <span className="text-left tracking-[0.02em]">
+            Dilruba
+          </span>
+        </div>
+
+        <div
+          aria-hidden="true"
+          className="relative mx-auto mt-2 flex w-36 sm:w-44 items-center justify-center gap-2"
+        >
+          <span className="h-px flex-1 bg-gradient-to-r from-transparent to-[#C99870]/85" />
+          <span className="h-1 w-1 rotate-45 bg-[#C99870]" />
+          <span className="h-px flex-1 bg-gradient-to-l from-transparent to-[#C99870]/85" />
+        </div>
 
         <blockquote className="relative mt-4 font-serif text-xl sm:text-2xl font-semibold leading-relaxed text-[#5E1128] break-words">
           &ldquo;{blessing.text}&rdquo;
