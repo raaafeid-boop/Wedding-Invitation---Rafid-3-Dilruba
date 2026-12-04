@@ -199,7 +199,6 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   }, [currentGuestProfile, user]);
 
   const handleAuthOrSendError = (err: unknown, context: 'signin' | 'wish') => {
-    console.error(`Blessing ${context} error:`, err);
     const code = (err as { code?: string })?.code ?? '';
     const msg = err instanceof Error ? err.message : '';
 
@@ -234,9 +233,11 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
           ? 'Google sign-in cannot open inside this embedded mobile view. Tap "Open invitation in a new tab" below to sign in.'
           : !inIframe && isMobile
             ? 'Sign-in popup closed. Try again or tap "Use redirect sign-in" below.'
-            : context === 'signin'
-              ? 'Sign-in was cancelled. Click the button again whenever you are ready.'
-              : 'Sign-in was cancelled. Sign in with Google anytime to share your blessing.'
+            : inIframe
+              ? 'Sign-in popup was closed before completing. Try again, or open the invitation in a new tab if your browser restricts preview popups.'
+              : context === 'signin'
+                ? 'Sign-in was cancelled. Click the button again whenever you are ready.'
+                : 'Sign-in was cancelled. Sign in with Google anytime to share your blessing.'
       );
       setShowNewTabHint(inIframe);
       setShowRedirectOption(!inIframe && isMobile);
@@ -300,6 +301,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       return;
     }
 
+    console.warn(`Blessing ${context} fallback notice:`, err);
     setStatusNote(
       msg && !msg.startsWith('{')
         ? `Unable to sign in right now: ${msg}`

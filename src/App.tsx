@@ -1591,7 +1591,7 @@ export default function App() {
       })
       .catch((err) => {
         if (cancelled) return;
-        console.error('Redirect sign-in error:', err);
+        console.warn('Redirect sign-in notice:', err);
         const msg = err instanceof Error ? err.message : '';
         if (hadPendingRedirect) {
           setRedirectAuthNote(
