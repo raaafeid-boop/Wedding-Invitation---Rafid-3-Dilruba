@@ -445,7 +445,10 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   };
 
   return (
-    <div className="relative mt-8 border-t border-[#D8B48A]/40 pt-7 text-center">
+    <div
+      id="shower-of-blessings"
+      className="relative mt-8 scroll-mt-6 border-t border-[#D8B48A]/40 pt-7 text-center"
+    >
       <div className="flex items-center justify-center gap-2 text-[#7A1C38]">
         <Sparkles className="h-4 w-4 text-[#C99870]" aria-hidden="true" />
         <h3 className="font-serif text-2xl font-semibold tracking-tight">

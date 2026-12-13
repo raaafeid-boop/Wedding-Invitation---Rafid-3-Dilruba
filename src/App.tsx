@@ -17,14 +17,17 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  ExternalLink,
   Eye,
   EyeOff,
   Heart,
   Lightbulb,
   LightbulbOff,
+  LogIn,
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { BlessingLanterns, type FloatingBlessing } from './components/BlessingLanterns';
 import { BloomingPath } from './components/BloomingPath';
@@ -228,6 +231,13 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [redirectAuthNote, setRedirectAuthNote] = useState<string | null>(null);
+  const [part1SigningIn, setPart1SigningIn] = useState(false);
+  const [part1AuthNote, setPart1AuthNote] = useState<{
+    message: string;
+    showRedirect?: boolean;
+    showNewTab?: boolean;
+  } | null>(null);
+  const [scrollToBlessingsRequest, setScrollToBlessingsRequest] = useState(0);
   const [sharedWishes, setSharedWishes] = useState<SharedBlessing[]>([]);
   const [blessingsLoaded, setBlessingsLoaded] = useState(false);
   const [guests, setGuests] = useState<GuestRecord[]>([]);
@@ -236,6 +246,16 @@ export default function App() {
   const [floatingBlessings, setFloatingBlessings] = useState<FloatingBlessing[]>([]);
   const [activeKeepsake, setActiveKeepsake] = useState<SentBlessingReceipt | null>(null);
   const [skyLaunchRequest, setSkyLaunchRequest] = useState<SkyLanternLaunchRequest | null>(null);
+  const authReadyRef = useRef(false);
+  const prevAuthUidRef = useRef<string | null>(null);
+  const pendingScrollToBlessingsRef = useRef(false);
+  const resolvingRedirectAuthRef = useRef<boolean>(false);
+  const directToPart2MessagesRef = useRef<
+    (options?: { scrollToBlessings?: boolean; playChime?: boolean }) => void
+  >(() => {});
+  const upsertGuestRecordRef = useRef<
+    (signedInUser: User, nameInput?: string, phoneInput?: string, explicitPhoneUpdate?: boolean) => Promise<void>
+  >(async () => {});
   const skyLaunchCounterRef = useRef(0);
   const lastReactionMapRef = useRef<Map<string, { heartCount: number; lastHeartAtMs: number }>>(
     new Map()
@@ -684,10 +704,19 @@ export default function App() {
     };
     p1.addEventListener('timeupdate', onPart1TimeUpdate);
 
+    try {
+      if (window.sessionStorage.getItem('wedding_auth_redirect_pending')) {
+        resolvingRedirectAuthRef.current = true;
+      }
+    } catch {
+      resolvingRedirectAuthRef.current = false;
+    }
+
     const tryAutoplayPart1 = () => {
       if (
         !soundEnabledRef.current ||
         physicsRef.current.reunitedTriggered ||
+        resolvingRedirectAuthRef.current ||
         (part1StartedRef.current && !p1.paused)
       ) {
         return;
@@ -786,7 +815,29 @@ export default function App() {
     }
 
     const p2 = reunionAudioRef.current;
-    if (p2 && !musicPrimedRef.current) {
+    if (
+      p2 &&
+      physicsRef.current.reunitedTriggered &&
+      soundEnabledRef.current &&
+      musicTargetActiveRef.current &&
+      p2.paused
+    ) {
+      musicPrimedRef.current = true;
+      p2.loop = true;
+      p2.muted = false;
+      p2.play()
+        .then(() => {
+          setAutoplayBlocked(false);
+          fadeAudioElement(
+            p2,
+            musicFadeRafRef,
+            REUNION_MAX_VOLUME * masterVolumeRef.current,
+            1200,
+            { easeIn: true }
+          );
+        })
+        .catch(() => {});
+    } else if (p2 && !musicPrimedRef.current) {
       musicPrimedRef.current = true;
       p2.muted = true;
       const playPromise = p2.play();
@@ -941,8 +992,21 @@ export default function App() {
   // Listen for Google Auth state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      const nextUid = nextUser?.uid ?? null;
+      const wasReady = authReadyRef.current;
+      const prevUid = prevAuthUidRef.current;
+      authReadyRef.current = true;
+      prevAuthUidRef.current = nextUid;
+
       setUser(nextUser);
       setAuthReady(true);
+
+      // Direct to Part 2's blessing composer whenever a user logs in during this session
+      if (wasReady && !prevUid && nextUser && !physicsRef.current.reunitedTriggered) {
+        setPart1AuthNote(null);
+        void upsertGuestRecordRef.current(nextUser).catch(() => {});
+        directToPart2MessagesRef.current({ scrollToBlessings: true });
+      }
     });
     return () => unsubscribe();
   }, []);
@@ -1537,33 +1601,120 @@ export default function App() {
     }
   }, []);
 
-  const handleSignInWithRedirect = useCallback(async () => {
+  upsertGuestRecordRef.current = upsertGuestRecord;
+
+  const handleSignInWithRedirect = useCallback(async (source: 'part1' | 'part2' = 'part2') => {
     try {
-      window.sessionStorage.setItem('wedding_auth_redirect_pending', '1');
+      window.sessionStorage.setItem('wedding_auth_redirect_pending', source);
     } catch {
       // Ignore storage quota/privacy errors
     }
     await signInWithGoogleRedirect();
   }, []);
 
-  const handleSignIn = useCallback(async () => {
+  const handleSignIn = useCallback(
+    async (source: 'part1' | 'part2' = 'part2') => {
+      try {
+        const signedInUser = await signInWithGoogle();
+        setPart1AuthNote(null);
+        await upsertGuestRecord(signedInUser);
+        if (!physicsRef.current.reunitedTriggered) {
+          directToPart2MessagesRef.current({ scrollToBlessings: true });
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code ?? '';
+        if (
+          !isEmbeddedIframe() &&
+          isMobileDevice() &&
+          !isInAppBrowser() &&
+          (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+        ) {
+          await handleSignInWithRedirect(source);
+          return;
+        }
+        throw err;
+      }
+    },
+    [upsertGuestRecord, handleSignInWithRedirect]
+  );
+
+  const handlePart1SignInClick = useCallback(async () => {
+    if (part1SigningIn) return;
+    primeWebAudio();
+    setPart1AuthNote(null);
+    setPart1SigningIn(true);
     try {
-      const signedInUser = await signInWithGoogle();
-      await upsertGuestRecord(signedInUser);
+      await handleSignIn('part1');
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
+      const msg = err instanceof Error ? err.message : '';
+      const inIframe = isEmbeddedIframe();
+      const isMobile = isMobileDevice();
+      const inAppWebView = isInAppBrowser();
+
       if (
-        !isEmbeddedIframe() &&
-        isMobileDevice() &&
-        !isInAppBrowser() &&
-        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+        inAppWebView &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/popup-closed-by-user' ||
+          code === 'auth/cancelled-popup-request' ||
+          code === 'auth/web-storage-unsupported' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/internal-error')
       ) {
-        await handleSignInWithRedirect();
-        return;
+        setPart1AuthNote({
+          message:
+            'In-app browsers block Google sign-in. Open in Safari or Chrome from the menu (••• / Share).',
+        });
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setPart1AuthNote({
+          message: inIframe
+            ? 'Sign-in popup was closed. Try again or open the invitation in a new tab.'
+            : 'Sign-in was cancelled. Tap Sign in whenever you are ready.',
+          showRedirect: !inIframe && isMobile,
+          showNewTab: inIframe,
+        });
+      } else if (code === 'auth/popup-blocked') {
+        setPart1AuthNote({
+          message: inIframe
+            ? 'Popup blocked inside preview. Open the invitation in a new tab to sign in.'
+            : 'Popup blocked by browser. Use redirect sign-in below or allow popups.',
+          showRedirect: !inIframe && isMobile,
+          showNewTab: inIframe,
+        });
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setPart1AuthNote({
+          message: `Google sign-in is not authorized on ${host}.`,
+        });
+      } else {
+        setPart1AuthNote({
+          message:
+            msg && !msg.startsWith('{')
+              ? `Sign-in failed: ${msg}`
+              : 'Could not complete Google sign-in right now.',
+          showRedirect: !inIframe && isMobile,
+          showNewTab: inIframe,
+        });
       }
-      throw err;
+    } finally {
+      setPart1SigningIn(false);
     }
-  }, [upsertGuestRecord, handleSignInWithRedirect]);
+  }, [part1SigningIn, handleSignIn]);
+
+  const handlePart1RedirectSignInClick = useCallback(async () => {
+    if (part1SigningIn) return;
+    setPart1AuthNote(null);
+    setPart1SigningIn(true);
+    try {
+      await handleSignInWithRedirect('part1');
+    } catch (err) {
+      setPart1SigningIn(false);
+      const msg = err instanceof Error ? err.message : '';
+      setPart1AuthNote({
+        message: msg || 'Could not start redirect sign-in on this browser.',
+      });
+    }
+  }, [part1SigningIn, handleSignInWithRedirect]);
 
   const handleSignOut = useCallback(async () => {
     await signOutUser();
@@ -1859,75 +2010,207 @@ export default function App() {
     applyReunionVisuals,
   ]);
 
-  // Complete mobile redirect Google Sign-In on return and jump straight back to Part 2
+  const directToPart2Messages = useCallback(
+    (options?: { scrollToBlessings?: boolean; playChime?: boolean }) => {
+      const st = physicsRef.current;
+      const wasReunited = st.reunitedTriggered;
+
+      if (!wasReunited) {
+        st.progress = 1;
+        st.velocity = 0;
+        st.boostEnergy = 0;
+        st.holdBlend = 0;
+        st.runIntensity = 0;
+        st.reunionBlend = 1;
+        st.announcementBlend = 1;
+        st.isHolding = false;
+        st.hasStarted = true;
+        st.reunitedTriggered = true;
+        st.stringLightsShown = true;
+        st.announcementSlotShown = true;
+        st.lanternsStageShown = true;
+        st.part1Unmounted = true;
+        st.announcementInteractiveShown = true;
+
+        setIsHolding(false);
+        runnerMotionRef.current = {
+          stridePhase: st.stridePhase,
+          runIntensity: 0,
+          isDriftingBack: false,
+        };
+        runnerSubscribersRef.current.forEach((fn) => fn());
+        progressValueRef.current = 1;
+        lastSyncedProgressRef.current = 1;
+        progressSubscribersRef.current.forEach((fn) => fn());
+
+        setIsReuniting(true);
+        setShowStringLights(true);
+        setShowAnnouncementSlot(true);
+        setShowLanternsStage(true);
+        setPart1SkyMounted(false);
+        setAnnouncementInteractive(true);
+        applyReunionVisuals(1, 1, 1);
+
+        // Stop Part 1 music cleanly and transition to Part 2 music
+        part1TargetActiveRef.current = false;
+        part1StartedRef.current = false;
+        const p1 = part1AudioRef.current;
+        if (p1) {
+          if (p1.currentTime < 0.35 || p1.paused) {
+            if (part1FadeRafRef.current) {
+              cancelAnimationFrame(part1FadeRafRef.current);
+              part1FadeRafRef.current = 0;
+            }
+            p1.pause();
+            p1.currentTime = 0;
+            p1.volume = 0;
+          } else {
+            fadeAudioElement(p1, part1FadeRafRef, 0, 550, {
+              pauseOnFinish: true,
+              resetTimeOnFinish: true,
+            });
+          }
+        }
+
+        if (options?.playChime !== false) {
+          playReunionChord(soundEnabledRef.current);
+        }
+
+        musicTargetActiveRef.current = soundEnabledRef.current;
+        const p2 = reunionAudioRef.current;
+        if (p2) {
+          p2.loop = true;
+          if (p2.paused) {
+            p2.currentTime = 0;
+            p2.volume = 0;
+          }
+          if (soundEnabledRef.current) {
+            p2.muted = false;
+            p2.play()
+              .then(() => {
+                setAutoplayBlocked(false);
+                fadeAudioElement(
+                  p2,
+                  musicFadeRafRef,
+                  REUNION_MAX_VOLUME * masterVolumeRef.current,
+                  1800,
+                  { easeIn: true }
+                );
+              })
+              .catch(() => {
+                setAutoplayBlocked(true);
+              });
+          } else {
+            p2.muted = true;
+          }
+        }
+      }
+
+      if (options?.scrollToBlessings) {
+        pendingScrollToBlessingsRef.current = true;
+        setScrollToBlessingsRequest((n) => n + 1);
+      }
+    },
+    [applyReunionVisuals, fadeAudioElement]
+  );
+
+  directToPart2MessagesRef.current = directToPart2Messages;
+
+  // Smoothly scroll directly to the Part 2 Shower of Blessings message composer once mounted & interactive
   useEffect(() => {
-    let hadPendingRedirect = false;
+    if (!pendingScrollToBlessingsRef.current || !showAnnouncementSlot || !announcementInteractive) {
+      return;
+    }
+
+    let raf1 = 0;
+    let raf2 = 0;
+    let timerId = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        timerId = window.setTimeout(() => {
+          pendingScrollToBlessingsRef.current = false;
+          const el = document.getElementById('shower-of-blessings');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 140);
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [showAnnouncementSlot, announcementInteractive, scrollToBlessingsRequest]);
+
+  // Complete Google redirect sign-in on return (regardless of storage state) & direct to Part 2 messages
+  useEffect(() => {
+    let pendingSource: 'part1' | 'part2' | null = null;
     try {
-      hadPendingRedirect = window.sessionStorage.getItem('wedding_auth_redirect_pending') === '1';
-      if (hadPendingRedirect) {
+      const rawPending = window.sessionStorage.getItem('wedding_auth_redirect_pending');
+      if (rawPending) {
+        pendingSource = rawPending === 'part1' ? 'part1' : 'part2';
         window.sessionStorage.removeItem('wedding_auth_redirect_pending');
       }
     } catch {
-      hadPendingRedirect = false;
+      pendingSource = null;
     }
-
-    if (hadPendingRedirect) {
-      const st = physicsRef.current;
-      st.progress = 1;
-      st.velocity = 0;
-      st.boostEnergy = 0;
-      st.holdBlend = 0;
-      st.runIntensity = 0;
-      st.reunionBlend = 1;
-      st.announcementBlend = 1;
-      st.hasStarted = true;
-      st.reunitedTriggered = true;
-      st.stringLightsShown = true;
-      st.announcementSlotShown = true;
-      st.lanternsStageShown = true;
-      st.part1Unmounted = true;
-      st.announcementInteractiveShown = true;
-
-      setIsReuniting(true);
-      progressValueRef.current = 1;
-      progressSubscribersRef.current.forEach((fn) => fn());
-      setShowStringLights(true);
-      setShowAnnouncementSlot(true);
-      setShowLanternsStage(true);
-      setPart1SkyMounted(false);
-      setAnnouncementInteractive(true);
-      applyReunionVisuals(1, 1, 1);
-    }
+    const hadPendingRedirect = pendingSource !== null;
 
     let cancelled = false;
     void resolveGoogleRedirectResult()
       .then(async (redirectUser) => {
         if (cancelled) return;
+        resolvingRedirectAuthRef.current = false;
         const resolvedUser = redirectUser ?? (hadPendingRedirect ? auth.currentUser : null);
         if (resolvedUser) {
           setRedirectAuthNote(null);
+          setPart1AuthNote(null);
           await upsertGuestRecord(resolvedUser);
+          directToPart2Messages({ scrollToBlessings: true });
         } else if (hadPendingRedirect) {
-          setRedirectAuthNote(
-            'Mobile browser privacy settings prevented automatic redirect sign-in. Please allow popups in your browser settings and tap Sign in again.'
-          );
+          const fallbackMsg =
+            'Browser privacy settings prevented automatic redirect sign-in. Please allow popups in your browser settings and tap Sign in again.';
+          if (pendingSource === 'part2') {
+            directToPart2Messages({ scrollToBlessings: true, playChime: false });
+            setRedirectAuthNote(fallbackMsg);
+          } else {
+            setPart1AuthNote({ message: fallbackMsg });
+            if (soundEnabledRef.current && part1AudioRef.current?.paused) {
+              part1TargetActiveRef.current = true;
+              part1AudioRef.current.volume = PART1_MAX_VOLUME * masterVolumeRef.current;
+              part1AudioRef.current.play().catch(() => setAutoplayBlocked(true));
+            }
+          }
         }
       })
       .catch((err) => {
         if (cancelled) return;
+        resolvingRedirectAuthRef.current = false;
         console.warn('Redirect sign-in notice:', err);
         const msg = err instanceof Error ? err.message : '';
         if (hadPendingRedirect) {
-          setRedirectAuthNote(
-            msg || 'Could not complete Google redirect sign-in on this browser. Please try popup sign-in or Chrome.'
-          );
+          const errMsg =
+            msg || 'Could not complete Google redirect sign-in on this browser. Please try popup sign-in or Chrome.';
+          if (pendingSource === 'part2') {
+            directToPart2Messages({ scrollToBlessings: true, playChime: false });
+            setRedirectAuthNote(errMsg);
+          } else {
+            setPart1AuthNote({ message: errMsg });
+            if (soundEnabledRef.current && part1AudioRef.current?.paused) {
+              part1TargetActiveRef.current = true;
+              part1AudioRef.current.volume = PART1_MAX_VOLUME * masterVolumeRef.current;
+              part1AudioRef.current.play().catch(() => setAutoplayBlocked(true));
+            }
+          }
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [applyReunionVisuals, upsertGuestRecord]);
+  }, [directToPart2Messages, upsertGuestRecord]);
 
   // Unified 60fps requestAnimationFrame physics + lerp loop
   useEffect(() => {
@@ -2902,6 +3185,69 @@ export default function App() {
         </>
       )}
 
+      {/* Top-Left Part 1 Firebase Google Sign-In Entry (directs straight to Part 2 messages on success) */}
+      {authReady && !user && !isReuniting && !showAnnouncementSlot && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed left-0 top-0 z-40 flex max-w-[calc(100vw-8.5rem)] flex-col items-start gap-1.5 pt-[max(0.5rem,env(safe-area-inset-top))] pl-[max(0.5rem,env(safe-area-inset-left))] sm:max-w-sm sm:pt-4 sm:pl-4"
+        >
+          <button
+            type="button"
+            disabled={part1SigningIn}
+            onClick={() => void handlePart1SignInClick()}
+            className="inline-flex h-9 sm:h-10 touch-manipulation cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/70 bg-white/92 px-3 sm:px-3.5 text-[11px] sm:text-xs font-medium text-[#7A1C38] shadow-xs backdrop-blur-xs transition-all hover:bg-[#FAF0E6] active:scale-95 disabled:cursor-wait disabled:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+          >
+            <LogIn className="h-3.5 w-3.5 shrink-0 text-[#A6264B]" aria-hidden="true" />
+            <span className="sm:hidden">{part1SigningIn ? 'Signing in...' : 'Sign in'}</span>
+            <span className="hidden sm:inline">
+              {part1SigningIn ? 'Signing in...' : 'Sign in with Google'}
+            </span>
+          </button>
+
+          {part1AuthNote && (
+            <div
+              role="status"
+              className="flex max-w-xs flex-col gap-1.5 rounded-2xl border border-[#D8B48A]/75 bg-white/96 p-2.5 text-left text-[11px] text-[#6B3B45] shadow-md backdrop-blur-sm"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="leading-snug text-[#8B1E3F]">{part1AuthNote.message}</p>
+                <button
+                  type="button"
+                  aria-label="Dismiss sign-in notice"
+                  onClick={() => setPart1AuthNote(null)}
+                  className="shrink-0 cursor-pointer rounded-full p-0.5 text-[#8C646B] hover:bg-[#FAF0E6] hover:text-[#7A1C38]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              {part1AuthNote.showRedirect && (
+                <button
+                  type="button"
+                  disabled={part1SigningIn}
+                  onClick={() => void handlePart1RedirectSignInClick()}
+                  className="inline-flex min-h-[34px] w-fit cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-[#FFF9F2] px-3 py-1 text-[11px] font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
+                >
+                  <LogIn className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
+                  <span>Use redirect sign-in</span>
+                </button>
+              )}
+              {part1AuthNote.showNewTab && typeof window !== 'undefined' && (
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[34px] w-fit items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-[#FFF9F2] px-3 py-1 text-[11px] font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
+                >
+                  <span>Open in a new tab</span>
+                  <ExternalLink className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Top-Right Utility Controls Hotzone (auto-hides after 2s unattendance; reveals on top-right hover/focus/tap) */}
       <div
         onPointerEnter={(e) => {
@@ -2942,12 +3288,12 @@ export default function App() {
       >
         <div
           className={`flex max-w-[calc(100vw-1rem)] flex-wrap items-center justify-end gap-1.5 sm:gap-2 transition-all duration-500 ease-out will-change-[opacity,transform] ${
-            controlsVisible || (autoplayBlocked && soundEnabled && !isReuniting)
+            controlsVisible || (autoplayBlocked && soundEnabled)
               ? 'pointer-events-auto translate-y-0 opacity-100'
               : 'pointer-events-none -translate-y-1.5 opacity-0'
           }`}
         >
-          {autoplayBlocked && soundEnabled && !isReuniting && (
+          {autoplayBlocked && soundEnabled && (
             <button
               type="button"
               onClick={() => primeAllAudio()}
