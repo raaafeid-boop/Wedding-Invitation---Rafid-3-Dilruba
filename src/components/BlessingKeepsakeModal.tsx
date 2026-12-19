@@ -314,7 +314,7 @@ async function renderKeepsakePngBlob(blessing: SentBlessingReceipt): Promise<Blo
   ctx.textAlign = 'center';
   ctx.fillStyle = '#9C2144';
   ctx.font = '600 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('A Wedding Blessing For', width / 2, 424);
+  ctx.fillText('A Reception Blessing For', width / 2, 424);
 
   // Dead-center Heart + optically balanced "Rafid ♥ Dilruba" lockup
   ctx.fillStyle = '#7A1C38';
@@ -406,7 +406,7 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'rafid-dilruba-blessing-keepsake.png';
+      a.download = 'rafid-dilruba-reception-keepsake.png';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -425,13 +425,13 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
     setFeedback(null);
     try {
       const blob = await renderKeepsakePngBlob(blessing);
-      const file = new File([blob], 'rafid-dilruba-blessing-keepsake.png', { type: 'image/png' });
+      const file = new File([blob], 'rafid-dilruba-reception-keepsake.png', { type: 'image/png' });
       const nav = navigator as Navigator & {
         canShare?: (data: ShareData) => boolean;
       };
       if (typeof nav.share === 'function') {
         const fileData: ShareData = {
-          title: 'Wedding Blessing for Rafid & Dilruba',
+          title: 'Reception Blessing for Rafid & Dilruba',
           text: `“${blessing.text}” — ${blessing.sender} · 10 January 2027`,
           files: [file],
         };
@@ -441,7 +441,7 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
           return;
         }
         await nav.share({
-          title: 'Wedding Blessing for Rafid & Dilruba',
+          title: 'Reception Blessing for Rafid & Dilruba',
           text: `“${blessing.text}” — Blessed by ${blessing.sender} · 10 January 2027 at Officer's Club, Bailey Road`,
           url: window.location.href,
         });
@@ -462,7 +462,7 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Shareable wedding blessing keepsake card"
+      aria-label="Shareable wedding reception blessing keepsake card"
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#23101C]/65 p-4 backdrop-blur-xs select-none"
     >
@@ -502,7 +502,7 @@ export const BlessingKeepsakeModal: React.FC<BlessingKeepsakeModalProps> = ({
         </div>
 
         <p className="relative mt-1.5 font-sans text-xs font-semibold tracking-[0.12em] text-[#A6264B]">
-          Celebratory Keepsake
+          Wedding Reception Keepsake
         </p>
 
         {/* Dead-center Heart; optical tracking balances Rafid (5) with Dilruba (7) */}

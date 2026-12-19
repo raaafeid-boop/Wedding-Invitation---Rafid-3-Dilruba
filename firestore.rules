@@ -76,6 +76,67 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPhotoWallSettings(data) {
+      return data.keys().hasAll(['albumUrl', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['albumUrl', 'updatedBy', 'updatedAt'])
+        && data.albumUrl is string
+        && data.albumUrl.size() >= 12
+        && data.albumUrl.size() <= 400
+        && data.albumUrl.matches('^https://[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}(/.*)?$')
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceptionPhoto(data) {
+      return data.keys().hasAll(['imageData', 'caption', 'uploaderName', 'authorId', 'createdAt'])
+        && data.keys().hasOnly([
+          'imageData',
+          'caption',
+          'uploaderName',
+          'authorId',
+          'createdAt',
+          'heartCount',
+          'lastHeartAt',
+          'deleteRequestedAt',
+          'deleteRequestedBy',
+          'deleteRequestReason',
+          'driveFileId',
+          'driveViewUrl'
+        ])
+        && data.imageData is string
+        && data.imageData.size() >= 100
+        && data.imageData.size() <= 240000
+        && (data.imageData[0:23] == 'data:image/jpeg;base64,' || data.imageData[0:23] == 'data:image/webp;base64,')
+        && data.caption is string
+        && data.caption.size() >= 0
+        && data.caption.size() <= 100
+        && data.uploaderName is string
+        && data.uploaderName.size() >= 1
+        && data.uploaderName.size() <= 40
+        && data.authorId is string
+        && isValidId(data.authorId)
+        && data.createdAt is timestamp
+        && (!('heartCount' in data) || (data.heartCount is int && data.heartCount >= 0 && data.heartCount <= 1000000))
+        && (!('lastHeartAt' in data) || data.lastHeartAt is timestamp)
+        && (!('deleteRequestedAt' in data) || data.deleteRequestedAt is timestamp)
+        && (!('deleteRequestedBy' in data) || (data.deleteRequestedBy is string && isValidId(data.deleteRequestedBy) && data.deleteRequestedBy == data.authorId))
+        && (!('deleteRequestReason' in data) || (data.deleteRequestReason is string && data.deleteRequestReason.size() <= 160))
+        && (!('driveFileId' in data) || (
+          data.driveFileId is string
+          && data.driveFileId.size() >= 10
+          && data.driveFileId.size() <= 100
+          && data.driveFileId.matches('^[a-zA-Z0-9_\\-]+$')
+        ))
+        && (!('driveViewUrl' in data) || (
+          data.driveViewUrl is string
+          && data.driveViewUrl.size() >= 25
+          && data.driveViewUrl.size() <= 260
+          && data.driveViewUrl.matches('^https://drive\\.google\\.com/[a-zA-Z0-9_\\-/?=&%.]+$')
+        ));
+    }
+
     match /blessings/{blessingId} {
       // Public wedding blessings guestbook (no PII: only wish text, display name, colorIndex, authorId, timestamp, reactions)
       allow get: if isValidId(blessingId);
@@ -129,6 +190,94 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(guestId);
+    }
+
+    match /settings/{settingId} {
+      // Admin-managed public invitation settings (photoWall holds only the HTTPS shared album link)
+      allow get: if isValidId(settingId) && settingId == 'photoWall';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'photoWall'
+        && isValidPhotoWallSettings(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'photoWall'
+        && isValidPhotoWallSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['albumUrl', 'updatedBy', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(settingId) && settingId == 'photoWall';
+    }
+
+    match /photos/{photoId} {
+      // Public reception photo gallery (compressed JPEG/WebP base64 + optional Google Drive link, zero PII)
+      // Strict rule: ONLY the admin can delete photos; uploaders can only request deletion of their own photo.
+      allow get: if isValidId(photoId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(photoId)
+        && isValidReceptionPhoto(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (!('heartCount' in incoming()) || incoming().heartCount == 0)
+        && !('lastHeartAt' in incoming())
+        && !('deleteRequestedAt' in incoming())
+        && !('deleteRequestedBy' in incoming())
+        && !('deleteRequestReason' in incoming())
+        && !('driveFileId' in incoming())
+        && !('driveViewUrl' in incoming());
+
+      allow update: if isValidId(photoId)
+        && isValidReceptionPhoto(incoming())
+        && incoming().imageData == existing().imageData
+        && incoming().caption == existing().caption
+        && incoming().uploaderName == existing().uploaderName
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Verified user atomic +1 heart reaction
+          (
+            isVerifiedUser()
+            && 'heartCount' in incoming()
+            && 'lastHeartAt' in incoming()
+            && incoming().heartCount == ((('heartCount' in existing()) && (existing().heartCount is int)) ? existing().heartCount : 0) + 1
+            && incoming().lastHeartAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['heartCount', 'lastHeartAt'])
+          )
+          // Tier 2: Original uploader requesting deletion once (pending admin approval)
+          || (
+            isVerifiedUser()
+            && existing().authorId == request.auth.uid
+            && !('deleteRequestedBy' in existing())
+            && 'deleteRequestedAt' in incoming()
+            && 'deleteRequestedBy' in incoming()
+            && incoming().deleteRequestedBy == request.auth.uid
+            && incoming().deleteRequestedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deleteRequestedAt', 'deleteRequestedBy', 'deleteRequestReason'])
+          )
+          // Tier 3: Admin rejecting/clearing a deletion request so the photo stays live
+          || (
+            isAdmin()
+            && !('deleteRequestedAt' in incoming())
+            && !('deleteRequestedBy' in incoming())
+            && !('deleteRequestReason' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deleteRequestedAt', 'deleteRequestedBy', 'deleteRequestReason'])
+          )
+          // Tier 4: Admin-only linking of the dedicated Google Drive archive copy
+          || (
+            isAdmin()
+            && 'driveFileId' in incoming()
+            && 'driveViewUrl' in incoming()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveViewUrl'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(photoId);
     }
   }
 }

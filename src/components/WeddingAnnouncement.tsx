@@ -1,12 +1,26 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { Clock, ExternalLink, Heart, MapPin, RotateCcw } from 'lucide-react';
+import {
+  Calendar,
+  ChevronDown,
+  Clock,
+  Download,
+  ExternalLink,
+  Heart,
+  MapPin,
+  RotateCcw,
+} from 'lucide-react';
 import { WeddingCountdown } from './WeddingCountdown';
 import {
   ShowerOfBlessings,
   type GuestRecord,
   type SharedBlessing,
 } from './ShowerOfBlessings';
+import {
+  ReceptionPhotoWall,
+  type ReceptionPhotoItem,
+} from './ReceptionPhotoWall';
+import { downloadReceptionIcs, getGoogleCalendarUrl } from '../utils/calendar';
 import { type SentBlessingReceipt } from '../utils/lanternThemes';
 
 const VENUE_MAPS_URL =
@@ -30,6 +44,36 @@ interface WeddingAnnouncementProps {
   onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
   redirectAuthNote?: string | null;
+  sharedAlbumUrl: string;
+  onSaveSharedAlbumUrl: (url: string) => Promise<void>;
+  onClearSharedAlbumUrl: () => Promise<void>;
+  photos: ReceptionPhotoItem[];
+  photosLoaded: boolean;
+  hasMorePhotos: boolean;
+  onLoadMorePhotos: () => void;
+  onUploadPhoto: (payload: {
+    imageData: string;
+    caption: string;
+    uploaderName: string;
+    originalFile?: File | null;
+  }) => Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string } | void>;
+  onReactPhoto: (photoId: string) => Promise<void>;
+  onDeletePhoto: (
+    photoId: string,
+    options?: { deleteFromDrive?: boolean }
+  ) => Promise<string | void>;
+  onRequestDeletePhoto: (photoId: string, reason: string) => Promise<void>;
+  onDismissDeleteRequest: (photoId: string) => Promise<void>;
+  onSignInForPhoto: () => Promise<User | null>;
+  driveConnected: boolean;
+  driveAccountEmail: string | null;
+  driveFolderUrl: string;
+  driveBackupStatus: string | null;
+  driveAutoSync: boolean;
+  onToggleDriveAutoSync: (enabled: boolean) => void;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => void;
+  onBackupPhotosToDrive: () => Promise<string>;
 }
 
 export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.memo(({
@@ -50,7 +94,71 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   onSignInRedirect,
   onSignOut,
   redirectAuthNote,
+  sharedAlbumUrl,
+  onSaveSharedAlbumUrl,
+  onClearSharedAlbumUrl,
+  photos,
+  photosLoaded,
+  hasMorePhotos,
+  onLoadMorePhotos,
+  onUploadPhoto,
+  onReactPhoto,
+  onDeletePhoto,
+  onRequestDeletePhoto,
+  onDismissDeleteRequest,
+  onSignInForPhoto,
+  driveConnected,
+  driveAccountEmail,
+  driveFolderUrl,
+  driveBackupStatus,
+  driveAutoSync,
+  onToggleDriveAutoSync,
+  onConnectDrive,
+  onDisconnectDrive,
+  onBackupPhotosToDrive,
 }) => {
+  const [calendarMenuOpen, setCalendarMenuOpen] = useState(false);
+  const calendarMenuRef = useRef<HTMLDivElement>(null);
+  const googleCalendarUrl = useMemo(() => getGoogleCalendarUrl(), []);
+  const photoDeleteRequests = useMemo(
+    () =>
+      photos
+        .filter((p) => Boolean(p.deleteRequestedBy))
+        .map((p) => ({
+          id: p.id,
+          imageData: p.imageData,
+          caption: p.caption,
+          uploaderName: p.uploaderName,
+          deleteRequestReason: p.deleteRequestReason,
+          driveFileId: p.driveFileId,
+        })),
+    [photos]
+  );
+  const drivePendingBackupCount = useMemo(
+    () => photos.filter((p) => !p.driveFileId).length,
+    [photos]
+  );
+
+  useEffect(() => {
+    if (!calendarMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (calendarMenuRef.current && !calendarMenuRef.current.contains(e.target as Node)) {
+        setCalendarMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCalendarMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [calendarMenuOpen]);
+
   return (
     <section
       aria-labelledby="wedding-announcement-heading"
@@ -82,7 +190,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           id="wedding-announcement-heading"
           className="relative mt-4 font-serif text-3xl sm:text-5xl 2xl:text-[3.4rem] font-semibold tracking-tight text-[#7A1C38] text-balance"
         >
-          We&apos;re Getting Married!
+          Our Wedding Reception
         </h2>
 
         {/* Main Invitation Message */}
@@ -92,8 +200,8 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
             other, every day, for a lifetime.
           </p>
           <p>
-            With the love and blessings of our families, we would be honoured to
-            have you celebrate this special beginning with us.
+            Together, we warmly invite you to join us for an evening of dinner,
+            laughter, and celebration at our wedding reception.
           </p>
         </div>
 
@@ -133,17 +241,73 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
                   Officer&apos;s Club, Bailey Road (Ground Floor)
                 </span>
               </p>
-              <a
-                href={VENUE_MAPS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                tabIndex={isInteractive ? 0 : -1}
-                className="mt-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white/90 px-4 py-2 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors duration-150 hover:border-[#A6264B]/55 hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
-              >
-                <MapPin className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-                <span>Open in Google Maps</span>
-                <ExternalLink className="h-3 w-3 text-[#8C646B]" aria-hidden="true" />
-              </a>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
+                <a
+                  href={VENUE_MAPS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  tabIndex={isInteractive ? 0 : -1}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white/90 px-4 py-2 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors duration-150 hover:border-[#A6264B]/55 hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                  <span>Open in Google Maps</span>
+                  <ExternalLink className="h-3 w-3 text-[#8C646B]" aria-hidden="true" />
+                </a>
+
+                <div ref={calendarMenuRef} className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={calendarMenuOpen}
+                    aria-haspopup="menu"
+                    tabIndex={isInteractive ? 0 : -1}
+                    onClick={() => setCalendarMenuOpen((open) => !open)}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white/90 px-4 py-2 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors duration-150 hover:border-[#A6264B]/55 hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+                  >
+                    <Calendar className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                    <span>Add to Calendar</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-[#8C646B] transition-transform duration-150 ${
+                        calendarMenuOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {calendarMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Choose calendar format"
+                      className="absolute left-1/2 top-full z-30 mt-2 flex min-w-[208px] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-[#D8B48A]/75 bg-[#FFFDF9] p-1.5 text-left shadow-[0_14px_34px_-10px_rgba(92,30,48,0.28)]"
+                    >
+                      <a
+                        role="menuitem"
+                        href={googleCalendarUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        tabIndex={isInteractive ? 0 : -1}
+                        onClick={() => setCalendarMenuOpen(false)}
+                        className="flex min-h-[42px] items-center justify-between gap-2 rounded-xl px-3 py-2 font-sans text-xs sm:text-sm font-medium text-[#692238] transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap"
+                      >
+                        <span>Google Calendar</span>
+                        <ExternalLink className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                      </a>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        tabIndex={isInteractive ? 0 : -1}
+                        onClick={() => {
+                          downloadReceptionIcs();
+                          setCalendarMenuOpen(false);
+                        }}
+                        className="flex min-h-[42px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left font-sans text-xs sm:text-sm font-medium text-[#692238] transition-colors hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap"
+                      >
+                        <span>Apple / Outlook (.ics)</span>
+                        <Download className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -155,7 +319,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
             journey together with endless love.
           </p>
           <p className="font-medium text-[#692238]">
-            We can&apos;t wait to celebrate this beautiful day with you!
+            We can&apos;t wait to welcome you and celebrate this evening together!
           </p>
         </div>
 
@@ -182,6 +346,40 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           onSignInRedirect={onSignInRedirect}
           onSignOut={onSignOut}
           redirectAuthNote={redirectAuthNote}
+          sharedAlbumUrl={sharedAlbumUrl}
+          onSaveSharedAlbumUrl={onSaveSharedAlbumUrl}
+          onClearSharedAlbumUrl={onClearSharedAlbumUrl}
+          photoDeleteRequests={photoDeleteRequests}
+          onApproveDeletePhoto={onDeletePhoto}
+          onDismissDeleteRequest={onDismissDeleteRequest}
+          driveConnected={driveConnected}
+          driveAccountEmail={driveAccountEmail}
+          driveFolderUrl={driveFolderUrl}
+          drivePendingBackupCount={drivePendingBackupCount}
+          driveBackupStatus={driveBackupStatus}
+          driveAutoSync={driveAutoSync}
+          onToggleDriveAutoSync={onToggleDriveAutoSync}
+          onConnectDrive={onConnectDrive}
+          onDisconnectDrive={onDisconnectDrive}
+          onBackupPhotosToDrive={onBackupPhotosToDrive}
+        />
+
+        {/* Reception Camera & Public Photo Wall */}
+        <ReceptionPhotoWall
+          isInteractive={isInteractive}
+          sharedAlbumUrl={sharedAlbumUrl}
+          user={user}
+          defaultGuestName={currentGuestProfile?.name || user?.displayName || ''}
+          photos={photos}
+          photosLoaded={photosLoaded}
+          hasMorePhotos={hasMorePhotos}
+          onLoadMorePhotos={onLoadMorePhotos}
+          onUploadPhoto={onUploadPhoto}
+          onReactPhoto={onReactPhoto}
+          onDeletePhoto={onDeletePhoto}
+          onRequestDeletePhoto={onRequestDeletePhoto}
+          onDismissDeleteRequest={onDismissDeleteRequest}
+          onSignIn={onSignInForPhoto}
         />
 
         {/* Functional Action: Replay */}

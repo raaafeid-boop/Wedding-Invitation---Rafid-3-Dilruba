@@ -7,6 +7,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -20,6 +21,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flame,
   Heart,
   Lightbulb,
   LightbulbOff,
@@ -37,6 +39,7 @@ import { GardenBridgeBack, GardenBridgeFront } from './components/GardenBridge';
 import { DancePetalSwirl } from './components/DancePetalSwirl';
 import { GardenRiver } from './components/GardenRiver';
 import { HeartButton } from './components/HeartButton';
+import { NightFireworks } from './components/NightFireworks';
 import { NightStarfield } from './components/NightStarfield';
 import { PapercraftCharacter, type RunnerMotionSnapshot } from './components/PapercraftCharacter';
 import { Part1CornerVines } from './components/Part1CornerVines';
@@ -47,6 +50,7 @@ import { Part2SilkDrapery } from './components/Part2SilkDrapery';
 import { ReunionConfetti } from './components/ReunionConfetti';
 import { RiverMist } from './components/RiverMist';
 import { type GuestRecord, type SharedBlessing } from './components/ShowerOfBlessings';
+import { type ReceptionPhotoItem } from './components/ReceptionPhotoWall';
 import { SkyLanternLaunch, type SkyLanternLaunchRequest } from './components/SkyLanternLaunch';
 import { BlessingKeepsakeModal } from './components/BlessingKeepsakeModal';
 import { TreeBirds } from './components/TreeBirds';
@@ -54,30 +58,59 @@ import { WeatherLayer } from './components/WeatherLayer';
 import { WeddingAnnouncement } from './components/WeddingAnnouncement';
 import { WeddingStringLights } from './components/WeddingStringLights';
 import { type SentBlessingReceipt } from './utils/lanternThemes';
+import { isSafeStoredPhotoData } from './utils/photoCompression';
+import {
+  dataUrlToBlob,
+  deleteGoogleDriveFile,
+  ensureReceptionDriveFolder,
+  fetchGoogleDriveAccountEmail,
+  GoogleDriveAuthError,
+  isSafeDriveFileId,
+  isSafeDriveViewUrl,
+  makeDriveItemPublicReadable,
+  uploadPhotoToGoogleDrive,
+} from './utils/googleDrive';
 import {
   ADMIN_EMAIL,
   auth,
   BLESSING_COLOR_COUNT,
   BLESSING_MAX_SENDER_LENGTH,
   BLESSING_MAX_TEXT_LENGTH,
+  connectGoogleDrive,
   db,
+  disconnectGoogleDrive,
+  getGoogleDriveAccessToken,
+  getGoogleDriveSessionMetadata,
+  getSafeCurrentPageUrl,
   GUEST_MAX_EMAIL_LENGTH,
   GUEST_MAX_NAME_LENGTH,
   GUEST_MAX_PHONE_LENGTH,
   GUEST_PHONE_PATTERN,
   handleFirestoreError,
   isEmbeddedIframe,
+  isGoogleDriveConnected,
   isInAppBrowser,
   isMobileDevice,
   OperationType,
+  PHOTO_WALL_MAX_URL_LENGTH,
+  PHOTO_WALL_MIN_URL_LENGTH,
+  PHOTO_WALL_URL_PATTERN,
+  PREFERRED_DRIVE_EMAIL,
+  RECEPTION_PHOTO_MAX_CAPTION_LENGTH,
+  RECEPTION_PHOTO_MAX_NAME_LENGTH,
+  RECEPTION_PHOTO_MAX_REASON_LENGTH,
   resolveGoogleRedirectResult,
+  setGoogleDriveSessionMetadata,
   signInWithGoogle,
   signInWithGoogleRedirect,
   signOutUser,
+  subscribeGoogleDriveConnection,
 } from './firebase';
 import { LEGACY_BLESSINGS } from './data/legacyBlessings';
 import {
   playBlessingChime,
+  playFireworkBurstSound,
+  playFireworkLaunchSound,
   playReunionChord,
   playRomanticSparkChime,
   playStepChime,
@@ -210,6 +243,7 @@ export default function App() {
   );
   const [lanternsVisible, setLanternsVisible] = useState(true);
   const [lightsOff, setLightsOff] = useState(false);
+  const [fireworksFinaleKey, setFireworksFinaleKey] = useState(0);
   const [rainConfettiKey, setRainConfettiKey] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [groomSpeech, setGroomSpeech] = useState<string | null>(null);
@@ -242,6 +276,33 @@ export default function App() {
   const [blessingsLoaded, setBlessingsLoaded] = useState(false);
   const [guests, setGuests] = useState<GuestRecord[]>([]);
   const [currentGuestProfile, setCurrentGuestProfile] = useState<GuestRecord | null>(null);
+  const [sharedAlbumUrl, setSharedAlbumUrl] = useState('');
+  const [driveConnected, setDriveConnected] = useState(() => isGoogleDriveConnected());
+  const [driveAccountEmail, setDriveAccountEmail] = useState<string | null>(
+    () => getGoogleDriveSessionMetadata().email
+  );
+  const [driveFolderUrl, setDriveFolderUrl] = useState(
+    () => getGoogleDriveSessionMetadata().folderUrl ?? ''
+  );
+  const [driveBackupStatus, setDriveBackupStatus] = useState<string | null>(null);
+  const [driveAutoSync, setDriveAutoSync] = useState(true);
+  const driveSyncInFlightIdsRef = useRef<Set<string>>(new Set());
+  const driveSyncFailedIdsRef = useRef<Set<string>>(new Set());
+  const driveFolderCacheRef = useRef<{ folderId: string; folderUrl: string } | null>(
+    (() => {
+      const meta = getGoogleDriveSessionMetadata();
+      return meta.folderId && meta.folderUrl
+        ? { folderId: meta.folderId, folderUrl: meta.folderUrl }
+        : null;
+    })()
+  );
+  const driveFolderPublicCheckedRef = useRef<string | null>(null);
+  const [photos, setPhotos] = useState<ReceptionPhotoItem[]>([]);
+  const [photosLoaded, setPhotosLoaded] = useState(false);
+  const [photoLimit, setPhotoLimit] = useState(12);
+  const [hasMorePhotos, setHasMorePhotos] = useState(false);
+  const [scrollToPhotoWallRequest, setScrollToPhotoWallRequest] = useState(0);
+  const pendingScrollToPhotoWallRef = useRef(false);
   const [firestoreAsyncError, setFirestoreAsyncError] = useState<Error | null>(null);
   const [floatingBlessings, setFloatingBlessings] = useState<FloatingBlessing[]>([]);
   const [activeKeepsake, setActiveKeepsake] = useState<SentBlessingReceipt | null>(null);
@@ -989,6 +1050,22 @@ export default function App() {
     [soundEnabled]
   );
 
+  // Keep React state synced with the in-memory Google Drive access token
+  useEffect(() => {
+    setDriveConnected(isGoogleDriveConnected());
+    return subscribeGoogleDriveConnection((connected) => {
+      setDriveConnected(connected);
+      if (!connected) {
+        setDriveAccountEmail(null);
+        setDriveFolderUrl('');
+        driveFolderCacheRef.current = null;
+        driveFolderPublicCheckedRef.current = null;
+        driveSyncInFlightIdsRef.current.clear();
+        driveSyncFailedIdsRef.current.clear();
+      }
+    });
+  }, []);
+
   // Listen for Google Auth state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -1156,6 +1233,122 @@ export default function App() {
 
     return () => unsubscribe();
   }, []);
+
+  // Real-time Firestore listener for admin-managed shared photo album link
+  useEffect(() => {
+    const path = 'settings/photoWall';
+    const settingsRef = doc(db, 'settings', 'photoWall');
+    const unsubscribe = onSnapshot(
+      settingsRef,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          setSharedAlbumUrl('');
+          return;
+        }
+        const data = docSnap.data() as { albumUrl?: unknown };
+        const candidate = typeof data.albumUrl === 'string' ? data.albumUrl.trim() : '';
+        if (
+          candidate.length >= PHOTO_WALL_MIN_URL_LENGTH &&
+          candidate.length <= PHOTO_WALL_MAX_URL_LENGTH &&
+          PHOTO_WALL_URL_PATTERN.test(candidate)
+        ) {
+          setSharedAlbumUrl(candidate);
+        } else {
+          setSharedAlbumUrl('');
+        }
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.GET, path);
+        } catch (wrapped) {
+          console.error('Could not load shared photo album link:', wrapped);
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
+  // Real-time public Firestore listener for Reception Photo Wall gallery (zero PII, paginated)
+  useEffect(() => {
+    const path = 'photos';
+    const photosQuery = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      limit(photoLimit + 1)
+    );
+
+    const unsubscribe = onSnapshot(
+      photosQuery,
+      (snapshot) => {
+        const docs = snapshot.docs;
+        setHasMorePhotos(docs.length > photoLimit);
+        const mapped: ReceptionPhotoItem[] = docs
+          .slice(0, photoLimit)
+          .map((docSnap) => {
+            const data = docSnap.data() as {
+              imageData?: unknown;
+              caption?: unknown;
+              uploaderName?: unknown;
+              authorId?: unknown;
+              heartCount?: unknown;
+              deleteRequestedAt?: { toMillis?: () => number } | null;
+              deleteRequestedBy?: unknown;
+              deleteRequestReason?: unknown;
+              driveFileId?: unknown;
+              driveViewUrl?: unknown;
+              createdAt?: { toMillis?: () => number } | null;
+            };
+            const rawImage = typeof data.imageData === 'string' ? data.imageData : '';
+            const safeHearts =
+              typeof data.heartCount === 'number' && Number.isFinite(data.heartCount)
+                ? Math.max(0, Math.floor(data.heartCount))
+                : 0;
+            return {
+              id: docSnap.id,
+              imageData: rawImage,
+              caption: typeof data.caption === 'string' ? data.caption : '',
+              uploaderName:
+                typeof data.uploaderName === 'string' ? data.uploaderName : 'Guest',
+              authorId: typeof data.authorId === 'string' ? data.authorId : '',
+              heartCount: safeHearts,
+              createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : 0,
+              deleteRequestedAtMs: data.deleteRequestedAt?.toMillis
+                ? data.deleteRequestedAt.toMillis()
+                : undefined,
+              deleteRequestedBy:
+                typeof data.deleteRequestedBy === 'string'
+                  ? data.deleteRequestedBy
+                  : undefined,
+              deleteRequestReason:
+                typeof data.deleteRequestReason === 'string'
+                  ? data.deleteRequestReason
+                  : undefined,
+              driveFileId: isSafeDriveFileId(data.driveFileId)
+                ? data.driveFileId
+                : undefined,
+              driveViewUrl: isSafeDriveViewUrl(data.driveViewUrl)
+                ? data.driveViewUrl
+                : undefined,
+            };
+          })
+          .filter((item) => isSafeStoredPhotoData(item.imageData));
+
+        setPhotos(mapped);
+        setPhotosLoaded(true);
+      },
+      (error) => {
+        setPhotosLoaded(true);
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          console.error('Could not load reception photos:', wrapped);
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, [photoLimit]);
 
   const getStableNumericId = useCallback((docId: string): number => {
     const existing = docNumericIdMapRef.current.get(docId);
@@ -1599,6 +1792,623 @@ export default function App() {
         throw errObj;
       }
     }
+  }, []);
+
+  const handleSaveSharedAlbumUrl = useCallback(
+    async (rawUrl: string) => {
+      if (!user || !user.emailVerified || user.email !== ADMIN_EMAIL) {
+        throw new Error('Only the host admin can update the shared album link.');
+      }
+      const trimmed = rawUrl.trim();
+      if (
+        trimmed.length < PHOTO_WALL_MIN_URL_LENGTH ||
+        trimmed.length > PHOTO_WALL_MAX_URL_LENGTH ||
+        !PHOTO_WALL_URL_PATTERN.test(trimmed)
+      ) {
+        throw new Error('Please enter a valid https:// album URL.');
+      }
+      const path = 'settings/photoWall';
+      try {
+        await setDoc(doc(db, 'settings', 'photoWall'), {
+          albumUrl: trimmed,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.WRITE, path);
+        } catch (wrapped) {
+          const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+          setFirestoreAsyncError(errObj);
+          throw errObj;
+        }
+      }
+    },
+    [user]
+  );
+
+  const handleClearSharedAlbumUrl = useCallback(async () => {
+    if (!user || !user.emailVerified || user.email === null || user.email !== ADMIN_EMAIL) {
+      throw new Error('Only the host admin can remove the shared album link.');
+    }
+    const path = 'settings/photoWall';
+    try {
+      await deleteDoc(doc(db, 'settings', 'photoWall'));
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, path);
+      } catch (wrapped) {
+        const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        setFirestoreAsyncError(errObj);
+        throw errObj;
+      }
+    }
+  }, [user]);
+
+  const handleFireworkSound = useCallback((pitchOffset: number, intensity = 1) => {
+    playFireworkBurstSound(soundEnabledRef.current, pitchOffset, intensity);
+  }, []);
+
+  const handleFireworkLaunchSound = useCallback(() => {
+    playFireworkLaunchSound(soundEnabledRef.current);
+  }, []);
+
+  const handleConnectGoogleDrive = useCallback(async () => {
+    const { accessToken } = await connectGoogleDrive();
+    driveFolderCacheRef.current = null;
+    driveFolderPublicCheckedRef.current = null;
+    driveSyncInFlightIdsRef.current.clear();
+    driveSyncFailedIdsRef.current.clear();
+    setDriveBackupStatus('Preparing Google Drive folder...');
+
+    try {
+      const [folder, email] = await Promise.all([
+        ensureReceptionDriveFolder(accessToken),
+        fetchGoogleDriveAccountEmail(accessToken),
+      ]);
+      const isPublic = await makeDriveItemPublicReadable(accessToken, folder.folderId);
+      driveFolderCacheRef.current = folder;
+      if (isPublic) {
+        driveFolderPublicCheckedRef.current = folder.folderId;
+      }
+      setDriveAccountEmail(email);
+      setDriveFolderUrl(folder.folderUrl);
+      setDriveAutoSync(true);
+      setGoogleDriveSessionMetadata({
+        email,
+        folderId: folder.folderId,
+        folderUrl: folder.folderUrl,
+      });
+
+      const currentUser = auth.currentUser;
+      let savedAlbumLink = false;
+      if (
+        currentUser?.emailVerified &&
+        currentUser.email === ADMIN_EMAIL &&
+        isSafeDriveViewUrl(folder.folderUrl) &&
+        sharedAlbumUrl.trim() !== folder.folderUrl.trim()
+      ) {
+        try {
+          await setDoc(doc(db, 'settings', 'photoWall'), {
+            albumUrl: folder.folderUrl.trim(),
+            updatedBy: currentUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+          savedAlbumLink = true;
+        } catch {
+          // Leave existing shared album link untouched if Firestore write fails
+        }
+      }
+
+      const mismatchNote =
+        email && email.toLowerCase() !== PREFERRED_DRIVE_EMAIL.toLowerCase()
+          ? ` Note: connected as ${email} instead of ${PREFERRED_DRIVE_EMAIL}.`
+          : '';
+      const publicNote = isPublic
+        ? 'Public link sharing enabled.'
+        : 'Folder ready (make sure link sharing is set to "Anyone with the link" in Drive).';
+      const albumNote = savedAlbumLink ? ' Photo Wall now directs logged-in users here.' : '';
+      setDriveBackupStatus(`${publicNote}${albumNote}${mismatchNote}`);
+    } catch (err) {
+      setDriveBackupStatus(
+        err instanceof Error && err.message ? err.message : 'Could not prepare Google Drive folder.'
+      );
+      throw err;
+    }
+  }, [sharedAlbumUrl]);
+
+  const handleDisconnectGoogleDrive = useCallback(() => {
+    disconnectGoogleDrive();
+    setDriveAccountEmail(null);
+    setDriveFolderUrl('');
+    setDriveBackupStatus(null);
+    driveFolderCacheRef.current = null;
+    driveFolderPublicCheckedRef.current = null;
+    driveSyncInFlightIdsRef.current.clear();
+    driveSyncFailedIdsRef.current.clear();
+  }, []);
+
+  const handleBackupPhotosToDrive = useCallback(async (): Promise<string> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
+      throw new Error('Only the host admin can save photos to Google Drive.');
+    }
+    let token = getGoogleDriveAccessToken();
+    if (!token) {
+      const connected = await connectGoogleDrive();
+      token = connected.accessToken;
+      const email = await fetchGoogleDriveAccountEmail(token);
+      setDriveAccountEmail(email);
+      setGoogleDriveSessionMetadata({ email });
+    }
+
+    driveSyncFailedIdsRef.current.clear();
+    setDriveBackupStatus('Preparing public Google Drive folder...');
+    try {
+      const folder = await ensureReceptionDriveFolder(token);
+      const isPublic = await makeDriveItemPublicReadable(token, folder.folderId);
+      driveFolderCacheRef.current = folder;
+      if (isPublic) {
+        driveFolderPublicCheckedRef.current = folder.folderId;
+      }
+      setDriveFolderUrl(folder.folderUrl);
+      setGoogleDriveSessionMetadata({
+        folderId: folder.folderId,
+        folderUrl: folder.folderUrl,
+      });
+
+      if (
+        isSafeDriveViewUrl(folder.folderUrl) &&
+        sharedAlbumUrl.trim() !== folder.folderUrl.trim()
+      ) {
+        try {
+          await setDoc(doc(db, 'settings', 'photoWall'), {
+            albumUrl: folder.folderUrl.trim(),
+            updatedBy: currentUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Ignore non-fatal album URL sync error here
+        }
+      }
+
+      const snapshot = await getDocs(
+        query(collection(db, 'photos'), orderBy('createdAt', 'desc'), limit(100))
+      );
+      const pending = snapshot.docs.filter((docSnap) => {
+        const data = docSnap.data() as { driveFileId?: unknown; imageData?: unknown };
+        return (
+          !isSafeDriveFileId(data.driveFileId) &&
+          typeof data.imageData === 'string' &&
+          isSafeStoredPhotoData(data.imageData)
+        );
+      });
+
+      if (pending.length === 0) {
+        const doneMsg = isPublic
+          ? 'All gallery photos are already uploaded in the public Google Drive folder.'
+          : 'All gallery photos are already uploaded in the Google Drive folder.';
+        setDriveBackupStatus(doneMsg);
+        return doneMsg;
+      }
+
+      let savedCount = 0;
+      let failedCount = 0;
+      let lastErrorMsg = '';
+      for (let i = 0; i < pending.length; i++) {
+        const docSnap = pending[i];
+        if (driveSyncInFlightIdsRef.current.has(docSnap.id)) continue;
+        driveSyncInFlightIdsRef.current.add(docSnap.id);
+        try {
+          const data = docSnap.data() as {
+            imageData: string;
+            caption?: string;
+            uploaderName?: string;
+          };
+          setDriveBackupStatus(`Uploading photo ${i + 1} of ${pending.length} to Drive...`);
+          const blob = dataUrlToBlob(data.imageData);
+          const uploaded = await uploadPhotoToGoogleDrive(token, blob, {
+            uploaderName: typeof data.uploaderName === 'string' ? data.uploaderName : 'Guest',
+            caption: typeof data.caption === 'string' ? data.caption : '',
+            folderId: folder.folderId,
+            folderUrl: folder.folderUrl,
+            makePublic: true,
+            photoId: docSnap.id,
+            quality: 'preview',
+          });
+          await updateDoc(doc(db, 'photos', docSnap.id), {
+            driveFileId: uploaded.fileId,
+            driveViewUrl: uploaded.webViewLink,
+          });
+          savedCount++;
+        } catch (itemErr) {
+          if (itemErr instanceof GoogleDriveAuthError) {
+            throw itemErr;
+          }
+          failedCount++;
+          driveSyncFailedIdsRef.current.add(docSnap.id);
+          lastErrorMsg =
+            itemErr instanceof Error && itemErr.message
+              ? itemErr.message
+              : 'Upload failed.';
+        } finally {
+          driveSyncInFlightIdsRef.current.delete(docSnap.id);
+        }
+      }
+
+      const targetLabel = driveAccountEmail || PREFERRED_DRIVE_EMAIL;
+      const summary =
+        failedCount > 0
+          ? `Uploaded ${savedCount} of ${pending.length} photo${pending.length === 1 ? '' : 's'} to ${targetLabel}. ${failedCount} failed: ${lastErrorMsg}`
+          : `Uploaded ${savedCount} photo${savedCount === 1 ? '' : 's'} to ${targetLabel}${isPublic ? ' (public folder active).' : '.'}`;
+      setDriveBackupStatus(summary);
+      return summary;
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save photos to Google Drive.';
+      setDriveBackupStatus(msg);
+      if (err instanceof GoogleDriveAuthError) {
+        throw err;
+      }
+      throw new Error(msg);
+    }
+  }, [driveAccountEmail, sharedAlbumUrl]);
+
+  // Automatically save any newly uploaded guest photo into the connected dedicated Drive folder
+  // while the host admin keeps this tab open during the reception.
+  useEffect(() => {
+    const isAdminUser = Boolean(user?.emailVerified && user.email === ADMIN_EMAIL);
+    if (!isAdminUser || !driveConnected || !driveAutoSync || !photosLoaded) return;
+    const token = getGoogleDriveAccessToken();
+    if (!token) return;
+
+    const unsynced = photos.filter(
+      (p) =>
+        !isSafeDriveFileId(p.driveFileId) &&
+        isSafeStoredPhotoData(p.imageData) &&
+        !driveSyncInFlightIdsRef.current.has(p.id) &&
+        !driveSyncFailedIdsRef.current.has(p.id)
+    );
+    if (unsynced.length === 0) return;
+
+    let cancelled = false;
+    const syncIncoming = async () => {
+      try {
+        let folder = driveFolderCacheRef.current;
+        if (!folder) {
+          folder = await ensureReceptionDriveFolder(token);
+          driveFolderCacheRef.current = folder;
+          setGoogleDriveSessionMetadata({
+            folderId: folder.folderId,
+            folderUrl: folder.folderUrl,
+          });
+          if (!cancelled) setDriveFolderUrl(folder.folderUrl);
+        }
+        if (driveFolderPublicCheckedRef.current !== folder.folderId) {
+          const isPublic = await makeDriveItemPublicReadable(token, folder.folderId);
+          if (isPublic) {
+            driveFolderPublicCheckedRef.current = folder.folderId;
+          }
+        }
+
+        let uploadedCount = 0;
+        let lastError = '';
+        for (const item of unsynced) {
+          if (cancelled || !getGoogleDriveAccessToken()) break;
+          if (driveSyncInFlightIdsRef.current.has(item.id)) continue;
+          driveSyncInFlightIdsRef.current.add(item.id);
+          try {
+            if (!cancelled) {
+              setDriveBackupStatus(`Auto-uploading photo by ${item.uploaderName} to Drive...`);
+            }
+            const blob = dataUrlToBlob(item.imageData);
+            const uploaded = await uploadPhotoToGoogleDrive(token, blob, {
+              uploaderName: item.uploaderName,
+              caption: item.caption,
+              folderId: folder.folderId,
+              folderUrl: folder.folderUrl,
+              makePublic: true,
+              photoId: item.id,
+              quality: 'preview',
+            });
+            await updateDoc(doc(db, 'photos', item.id), {
+              driveFileId: uploaded.fileId,
+              driveViewUrl: uploaded.webViewLink,
+            });
+            uploadedCount++;
+          } catch (itemErr) {
+            if (itemErr instanceof GoogleDriveAuthError) {
+              throw itemErr;
+            }
+            driveSyncFailedIdsRef.current.add(item.id);
+            lastError =
+              itemErr instanceof Error && itemErr.message
+                ? itemErr.message
+                : 'Auto-upload failed.';
+          } finally {
+            driveSyncInFlightIdsRef.current.delete(item.id);
+          }
+        }
+        if (!cancelled) {
+          if (lastError) {
+            setDriveBackupStatus(`Auto-upload issue: ${lastError}`);
+          } else if (uploadedCount > 0) {
+            setDriveBackupStatus(
+              `Synced ${uploadedCount} photo${uploadedCount === 1 ? '' : 's'} to public Google Drive folder.`
+            );
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDriveBackupStatus(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Auto-upload paused. Reconnect Google Drive to continue.'
+          );
+        }
+      }
+    };
+
+    void syncIncoming();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, driveConnected, driveAutoSync, photosLoaded, photos]);
+
+  const handleUploadPhoto = useCallback(
+    async (payload: {
+      imageData: string;
+      caption: string;
+      uploaderName: string;
+      originalFile?: File | null;
+    }): Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string }> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified) {
+        throw new Error('Please sign in with Google to post photos.');
+      }
+      if (!isSafeStoredPhotoData(payload.imageData)) {
+        throw new Error('Invalid or oversized photo data.');
+      }
+      const cleanName = payload.uploaderName.trim().slice(0, RECEPTION_PHOTO_MAX_NAME_LENGTH);
+      if (!cleanName) {
+        throw new Error('Display name is required.');
+      }
+      const cleanCaption = payload.caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH);
+      const path = 'photos';
+      const photoRef = doc(collection(db, path));
+      const driveToken = getGoogleDriveAccessToken();
+      const canUploadOriginal = Boolean(
+        driveToken &&
+          currentUser.email === ADMIN_EMAIL &&
+          payload.originalFile &&
+          payload.originalFile.size > 0
+      );
+
+      // Lock this photo ID BEFORE writing to Firestore so the auto-sync effect
+      // does not race and upload the compressed preview instead of the full original.
+      if (canUploadOriginal) {
+        driveSyncInFlightIdsRef.current.add(photoRef.id);
+      }
+
+      try {
+        await setDoc(photoRef, {
+          imageData: payload.imageData,
+          caption: cleanCaption,
+          uploaderName: cleanName,
+          authorId: currentUser.uid,
+          heartCount: 0,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (canUploadOriginal) {
+          driveSyncInFlightIdsRef.current.delete(photoRef.id);
+        }
+        try {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        } catch (wrapped) {
+          const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+          setFirestoreAsyncError(errObj);
+          throw errObj;
+        }
+      }
+
+      if (!canUploadOriginal || !driveToken || !payload.originalFile) {
+        return { uploadedOriginalToDrive: false };
+      }
+
+      try {
+        setDriveBackupStatus('Uploading full-quality original photo to Google Drive...');
+        let folder = driveFolderCacheRef.current;
+        if (!folder) {
+          folder = await ensureReceptionDriveFolder(driveToken);
+          driveFolderCacheRef.current = folder;
+          setDriveFolderUrl(folder.folderUrl);
+        }
+        if (driveFolderPublicCheckedRef.current !== folder.folderId) {
+          const isPublic = await makeDriveItemPublicReadable(driveToken, folder.folderId);
+          if (isPublic) {
+            driveFolderPublicCheckedRef.current = folder.folderId;
+          }
+        }
+        const uploaded = await uploadPhotoToGoogleDrive(driveToken, payload.originalFile, {
+          uploaderName: cleanName,
+          caption: cleanCaption,
+          folderId: folder.folderId,
+          folderUrl: folder.folderUrl,
+          makePublic: true,
+          photoId: photoRef.id,
+          originalFileName: payload.originalFile.name,
+          quality: 'original',
+        });
+        await updateDoc(photoRef, {
+          driveFileId: uploaded.fileId,
+          driveViewUrl: uploaded.webViewLink,
+        });
+        setDriveBackupStatus('Full-quality original uploaded to public Google Drive folder.');
+        return {
+          uploadedOriginalToDrive: true,
+          driveViewUrl: uploaded.webViewLink,
+        };
+      } catch (driveErr) {
+        const msg =
+          driveErr instanceof Error && driveErr.message
+            ? driveErr.message
+            : 'Could not upload original file to Google Drive.';
+        driveSyncFailedIdsRef.current.add(photoRef.id);
+        setDriveBackupStatus(`Preview saved on wall; full-quality Drive upload failed: ${msg}`);
+        return {
+          uploadedOriginalToDrive: false,
+          driveError: msg,
+        };
+      } finally {
+        driveSyncInFlightIdsRef.current.delete(photoRef.id);
+      }
+    },
+    []
+  );
+
+  const handleReactPhoto = useCallback(async (photoId: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) {
+      throw new Error('Please sign in with Google to heart photos.');
+    }
+    const path = `photos/${photoId}`;
+    const photoRef = doc(db, 'photos', photoId);
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(photoRef);
+        if (!snap.exists()) {
+          throw new Error('Photo is no longer available.');
+        }
+        const data = snap.data() as { heartCount?: unknown };
+        const currentCount =
+          typeof data.heartCount === 'number' &&
+          Number.isInteger(data.heartCount) &&
+          data.heartCount >= 0
+            ? data.heartCount
+            : 0;
+        transaction.update(photoRef, {
+          heartCount: currentCount + 1,
+          lastHeartAt: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      } catch (wrapped) {
+        const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        setFirestoreAsyncError(errObj);
+        throw errObj;
+      }
+    }
+  }, []);
+
+  const handleDeletePhoto = useCallback(
+    async (
+      photoId: string,
+      options?: { deleteFromDrive?: boolean }
+    ): Promise<string | void> => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
+        throw new Error('Only the host admin can delete photos.');
+      }
+
+      let driveNote: string | undefined;
+      if (options?.deleteFromDrive) {
+        const target = photos.find((p) => p.id === photoId);
+        if (target?.driveFileId) {
+          try {
+            let token = getGoogleDriveAccessToken();
+            if (!token) {
+              const connected = await connectGoogleDrive();
+              token = connected.accessToken;
+            }
+            const outcome = await deleteGoogleDriveFile(token, target.driveFileId);
+            driveNote =
+              outcome === 'deleted'
+                ? 'Photo removed from Photo Wall & Google Drive.'
+                : 'Removed from Photo Wall. (The Google Drive copy belongs to another account or was already removed.)';
+          } catch {
+            driveNote =
+              'Removed from Photo Wall. (Could not delete the Google Drive copy right now.)';
+          }
+        }
+      }
+
+      const path = `photos/${photoId}`;
+      try {
+        await deleteDoc(doc(db, 'photos', photoId));
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, path);
+        } catch (wrapped) {
+          const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+          setFirestoreAsyncError(errObj);
+          throw errObj;
+        }
+      }
+      return driveNote;
+    },
+    [photos]
+  );
+
+  const handleRequestDeletePhoto = useCallback(async (photoId: string, reason: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) {
+      throw new Error('Please sign in with Google to request deletion.');
+    }
+    const cleanReason = reason.trim().slice(0, RECEPTION_PHOTO_MAX_REASON_LENGTH);
+    const path = `photos/${photoId}`;
+    try {
+      await updateDoc(doc(db, 'photos', photoId), {
+        deleteRequestedAt: serverTimestamp(),
+        deleteRequestedBy: currentUser.uid,
+        deleteRequestReason: cleanReason,
+      });
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      } catch (wrapped) {
+        const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        setFirestoreAsyncError(errObj);
+        throw errObj;
+      }
+    }
+  }, []);
+
+  const handleDismissDeleteRequest = useCallback(async (photoId: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
+      throw new Error('Only the host admin can dismiss deletion requests.');
+    }
+    const path = `photos/${photoId}`;
+    try {
+      await updateDoc(doc(db, 'photos', photoId), {
+        deleteRequestedAt: deleteField(),
+        deleteRequestedBy: deleteField(),
+        deleteRequestReason: deleteField(),
+      });
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      } catch (wrapped) {
+        const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
+        setFirestoreAsyncError(errObj);
+        throw errObj;
+      }
+    }
+  }, []);
+
+  const handleSignInForPhoto = useCallback(async (): Promise<User | null> => {
+    const signedInUser = await signInWithGoogle();
+    await upsertGuestRecord(signedInUser);
+    return signedInUser;
+  }, [upsertGuestRecord]);
+
+  const handleLoadMorePhotos = useCallback(() => {
+    setPhotoLimit((prev) => prev + 12);
   }, []);
 
   upsertGuestRecordRef.current = upsertGuestRecord;
@@ -2144,6 +2954,44 @@ export default function App() {
     };
   }, [showAnnouncementSlot, announcementInteractive, scrollToBlessingsRequest]);
 
+  // Direct QR deep-link: #photo-wall jumps guests right to the live Reception Photo Wall
+  useEffect(() => {
+    const jumpIfPhotoWallHash = () => {
+      if (window.location.hash !== '#photo-wall') return;
+      pendingScrollToPhotoWallRef.current = true;
+      directToPart2MessagesRef.current({ scrollToBlessings: false, playChime: false });
+      setScrollToPhotoWallRequest((n) => n + 1);
+    };
+    jumpIfPhotoWallHash();
+    window.addEventListener('hashchange', jumpIfPhotoWallHash);
+    return () => window.removeEventListener('hashchange', jumpIfPhotoWallHash);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingScrollToPhotoWallRef.current || !showAnnouncementSlot || !announcementInteractive) {
+      return;
+    }
+    let raf1 = 0;
+    let raf2 = 0;
+    let timerId = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        timerId = window.setTimeout(() => {
+          pendingScrollToPhotoWallRef.current = false;
+          const el = document.getElementById('photo-wall');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 160);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [showAnnouncementSlot, announcementInteractive, scrollToPhotoWallRequest]);
+
   // Complete Google redirect sign-in on return (regardless of storage state) & direct to Part 2 messages
   useEffect(() => {
     let pendingSource: 'part1' | 'part2' | null = null;
@@ -2601,6 +3449,7 @@ export default function App() {
     }
 
     setLightsOff(false);
+    setFireworksFinaleKey(0);
     setRainConfettiKey(0);
     setCloudPuff(null);
     setTreeRustle(null);
@@ -2987,6 +3836,16 @@ export default function App() {
       {/* Lights-Off Twinkling Starfield, Constellations & Slow Shooting Stars */}
       {showStringLights && <NightStarfield active={lightsOff} />}
 
+      {/* Lights-Off Interactive Rose-Gold & Champagne Fireworks (behind the couple) */}
+      {showStringLights && (
+        <NightFireworks
+          active={lightsOff}
+          finaleKey={fireworksFinaleKey}
+          onBurstSound={handleFireworkSound}
+          onLaunchSound={handleFireworkLaunchSound}
+        />
+      )}
+
       <BotanicalCorners />
       <ReunionConfetti
         active={isReuniting}
@@ -3234,7 +4093,7 @@ export default function App() {
               )}
               {part1AuthNote.showNewTab && typeof window !== 'undefined' && (
                 <a
-                  href={window.location.href}
+                  href={getSafeCurrentPageUrl()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[34px] w-fit items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-[#FFF9F2] px-3 py-1 text-[11px] font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
@@ -3324,6 +4183,30 @@ export default function App() {
                 />
                 <span className="hidden xs:inline sm:inline">Rain confetti</span>
                 <span className="xs:hidden sm:hidden">Confetti</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  primeWebAudio();
+                  if (!lightsOff) {
+                    setLightsOff(true);
+                  }
+                  setFireworksFinaleKey((k) => k + 1);
+                }}
+                aria-label="Launch rose-gold fireworks finale; tap the night sky for more"
+                title="Launch a rose-gold fireworks finale — tap anywhere in the night sky for more"
+                className={`inline-flex h-9 sm:h-10 cursor-pointer items-center gap-1 sm:gap-1.5 rounded-full border px-2.5 sm:px-3.5 text-[11px] sm:text-xs font-medium shadow-xs backdrop-blur-xs transition-transform transition-colors active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] ${
+                  lightsOff
+                    ? 'border-[#F3D5A6]/75 bg-[#3A192D]/90 text-[#FFE9C2] hover:bg-[#4B213A]'
+                    : 'border-[#D8B48A]/50 bg-white/88 text-[#7A1C38] hover:bg-white'
+                }`}
+              >
+                <Flame
+                  className={`h-3.5 w-3.5 ${lightsOff ? 'text-[#F6C87A]' : 'text-[#A6264B]'}`}
+                  aria-hidden="true"
+                />
+                <span>Fireworks</span>
               </button>
 
               <button
@@ -3837,6 +4720,28 @@ export default function App() {
                   onSignInRedirect={handleSignInWithRedirect}
                   onSignOut={handleSignOut}
                   redirectAuthNote={redirectAuthNote}
+                  sharedAlbumUrl={sharedAlbumUrl}
+                  onSaveSharedAlbumUrl={handleSaveSharedAlbumUrl}
+                  onClearSharedAlbumUrl={handleClearSharedAlbumUrl}
+                  photos={photos}
+                  photosLoaded={photosLoaded}
+                  hasMorePhotos={hasMorePhotos}
+                  onLoadMorePhotos={handleLoadMorePhotos}
+                  onUploadPhoto={handleUploadPhoto}
+                  onReactPhoto={handleReactPhoto}
+                  onDeletePhoto={handleDeletePhoto}
+                  onRequestDeletePhoto={handleRequestDeletePhoto}
+                  onDismissDeleteRequest={handleDismissDeleteRequest}
+                  onSignInForPhoto={handleSignInForPhoto}
+                  driveConnected={driveConnected}
+                  driveAccountEmail={driveAccountEmail}
+                  driveFolderUrl={driveFolderUrl}
+                  driveBackupStatus={driveBackupStatus}
+                  driveAutoSync={driveAutoSync}
+                  onToggleDriveAutoSync={setDriveAutoSync}
+                  onConnectDrive={handleConnectGoogleDrive}
+                  onDisconnectDrive={handleDisconnectGoogleDrive}
+                  onBackupPhotosToDrive={handleBackupPhotosToDrive}
                 />
               </div>
             )}

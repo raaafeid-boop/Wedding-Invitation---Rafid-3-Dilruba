@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Award,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   Flame,
+  HardDrive,
   LogIn,
   LogOut,
   Mail,
@@ -20,12 +23,19 @@ import {
   ADMIN_EMAIL,
   BLESSING_MAX_SENDER_LENGTH,
   BLESSING_MAX_TEXT_LENGTH,
+  getSafeCurrentPageUrl,
   GUEST_MAX_PHONE_LENGTH,
   GUEST_PHONE_PATTERN,
   isEmbeddedIframe,
   isInAppBrowser,
   isMobileDevice,
+  PHOTO_WALL_MAX_URL_LENGTH,
+  PHOTO_WALL_MIN_URL_LENGTH,
+  PHOTO_WALL_URL_PATTERN,
+  PREFERRED_DRIVE_EMAIL,
 } from '../firebase';
+import { isSafeDriveViewUrl } from '../utils/googleDrive';
+import { isSafeStoredPhotoData } from '../utils/photoCompression';
 import { LEGACY_BLESSINGS } from '../data/legacyBlessings';
 import { primeWebAudio } from '../utils/sound';
 import { type SentBlessingReceipt } from '../utils/lanternThemes';
@@ -66,6 +76,32 @@ interface ShowerOfBlessingsProps {
   onSignInRedirect: () => Promise<void>;
   onSignOut: () => Promise<void>;
   redirectAuthNote?: string | null;
+  sharedAlbumUrl: string;
+  onSaveSharedAlbumUrl: (url: string) => Promise<void>;
+  onClearSharedAlbumUrl: () => Promise<void>;
+  photoDeleteRequests: Array<{
+    id: string;
+    imageData: string;
+    caption: string;
+    uploaderName: string;
+    deleteRequestReason?: string;
+    driveFileId?: string;
+  }>;
+  onApproveDeletePhoto: (
+    photoId: string,
+    options?: { deleteFromDrive?: boolean }
+  ) => Promise<string | void>;
+  onDismissDeleteRequest: (photoId: string) => Promise<void>;
+  driveConnected: boolean;
+  driveAccountEmail: string | null;
+  driveFolderUrl: string;
+  drivePendingBackupCount: number;
+  driveBackupStatus: string | null;
+  driveAutoSync: boolean;
+  onToggleDriveAutoSync: (enabled: boolean) => void;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => void;
+  onBackupPhotosToDrive: () => Promise<string>;
 }
 
 const PRESET_WISHES = [
@@ -92,6 +128,22 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   onSignInRedirect,
   onSignOut,
   redirectAuthNote,
+  sharedAlbumUrl,
+  onSaveSharedAlbumUrl,
+  onClearSharedAlbumUrl,
+  photoDeleteRequests,
+  onApproveDeletePhoto,
+  onDismissDeleteRequest,
+  driveConnected,
+  driveAccountEmail,
+  driveFolderUrl,
+  drivePendingBackupCount,
+  driveBackupStatus,
+  driveAutoSync,
+  onToggleDriveAutoSync,
+  onConnectDrive,
+  onDisconnectDrive,
+  onBackupPhotosToDrive,
 }) => {
   const [senderName, setSenderName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -101,12 +153,25 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [importingLegacy, setImportingLegacy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deletingGuestId, setDeletingGuestId] = useState<string | null>(null);
+  const [reviewingPhotoId, setReviewingPhotoId] = useState<string | null>(null);
+  const [confirmingDriveReqId, setConfirmingDriveReqId] = useState<string | null>(null);
+  const [connectingDrive, setConnectingDrive] = useState(false);
+  const [backingUpDrive, setBackingUpDrive] = useState(false);
+  const [driveNote, setDriveNote] = useState<string | null>(null);
+  const [copiedDriveUrl, setCopiedDriveUrl] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [albumUrlDraft, setAlbumUrlDraft] = useState(sharedAlbumUrl);
+  const [savingAlbumUrl, setSavingAlbumUrl] = useState(false);
+  const [albumUrlNote, setAlbumUrlNote] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [showNewTabHint, setShowNewTabHint] = useState(false);
   const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [nameRequiredError, setNameRequiredError] = useState(false);
   const [lastSentBlessing, setLastSentBlessing] = useState<SentBlessingReceipt | null>(null);
+
+  useEffect(() => {
+    setAlbumUrlDraft(sharedAlbumUrl);
+  }, [sharedAlbumUrl]);
 
   const isAdmin = Boolean(
     user?.emailVerified && user.email === ADMIN_EMAIL
@@ -613,7 +678,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             )}
             {showNewTabHint && typeof window !== 'undefined' && (
               <a
-                href={window.location.href}
+                href={getSafeCurrentPageUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
                 tabIndex={isInteractive ? 0 : -1}
@@ -669,7 +734,13 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
           >
             <span className="inline-flex items-center gap-2">
               <Users className="h-4 w-4 text-[#A6264B]" aria-hidden="true" />
-              <span>Admin · Guests ({guests.length}) &amp; Wishes ({wishes.length})</span>
+              <span>
+                Admin · Guests ({guests.length}) &amp; Wishes ({wishes.length})
+                {photoDeleteRequests.length > 0
+                  ? ` · ${photoDeleteRequests.length} Delete Req`
+                  : ''}
+                {!driveConnected ? ' · Drive Off' : ''}
+              </span>
             </span>
             {showAdminPanel ? (
               <ChevronUp className="h-4 w-4 text-[#8C646B]" aria-hidden="true" />
@@ -680,6 +751,450 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
           {showAdminPanel && (
             <div className="mt-2 space-y-3">
+              {/* Pending Photo Deletion Requests (Admin Approval Required) */}
+              {photoDeleteRequests.length > 0 && (
+                <div className="rounded-2xl border border-[#D8B48A]/70 bg-[#FFF8EB] p-3.5">
+                  <p className="font-sans text-xs font-semibold text-[#7A1C38]">
+                    Photo Deletion Requests ({photoDeleteRequests.length})
+                  </p>
+                  <div className="mt-2 divide-y divide-[#D8B48A]/35">
+                    {photoDeleteRequests.map((req) => (
+                      <div
+                        key={req.id}
+                        className="py-2.5 first:pt-1 last:pb-0.5"
+                      >
+                        <div className="flex items-center gap-3">
+                          {isSafeStoredPhotoData(req.imageData) && (
+                            <img
+                              src={req.imageData}
+                              alt={`Photo by ${req.uploaderName}`}
+                              className="h-12 w-12 shrink-0 rounded-lg border border-[#D8B48A]/50 object-cover"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 text-xs">
+                            <p className="truncate font-semibold text-[#7A1C38]">
+                              {req.uploaderName}
+                            </p>
+                            {req.deleteRequestReason && (
+                              <p className="truncate text-[11px] text-[#5D4247]">
+                                {req.deleteRequestReason}
+                              </p>
+                            )}
+                            {!req.deleteRequestReason && req.caption && (
+                              <p className="truncate font-serif italic text-[11px] text-[#5D4247]">
+                                {req.caption}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={reviewingPhotoId === req.id}
+                              onClick={async () => {
+                                if (req.driveFileId && confirmingDriveReqId !== req.id) {
+                                  setConfirmingDriveReqId(req.id);
+                                  return;
+                                }
+                                setReviewingPhotoId(req.id);
+                                try {
+                                  await onApproveDeletePhoto(req.id, { deleteFromDrive: false });
+                                } finally {
+                                  setReviewingPhotoId(null);
+                                  setConfirmingDriveReqId(null);
+                                }
+                              }}
+                              className="cursor-pointer rounded-lg bg-[#A6264B] px-2.5 py-1.5 font-sans text-[11px] font-semibold text-white hover:bg-[#8B1E3F] disabled:opacity-50"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reviewingPhotoId === req.id}
+                              onClick={async () => {
+                                setReviewingPhotoId(req.id);
+                                try {
+                                  await onDismissDeleteRequest(req.id);
+                                } finally {
+                                  setReviewingPhotoId(null);
+                                  setConfirmingDriveReqId(null);
+                                }
+                              }}
+                              className="cursor-pointer rounded-lg border border-[#D8B48A]/70 bg-white px-2.5 py-1.5 font-sans text-[11px] font-medium text-[#5D4247] hover:bg-[#FAF0E6] disabled:opacity-50"
+                            >
+                              Keep
+                            </button>
+                          </div>
+                        </div>
+                        {confirmingDriveReqId === req.id && (
+                          <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3 py-2 text-[11px]">
+                            <span className="mr-auto font-medium text-[#692238]">
+                              Also delete from Drive?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={reviewingPhotoId === req.id}
+                              onClick={async () => {
+                                setReviewingPhotoId(req.id);
+                                try {
+                                  await onApproveDeletePhoto(req.id, { deleteFromDrive: true });
+                                } finally {
+                                  setReviewingPhotoId(null);
+                                  setConfirmingDriveReqId(null);
+                                }
+                              }}
+                              className="cursor-pointer rounded-lg bg-[#A6264B] px-2.5 py-1 font-semibold text-white hover:bg-[#8B1E3F] disabled:opacity-50"
+                            >
+                              Wall &amp; Drive
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reviewingPhotoId === req.id}
+                              onClick={async () => {
+                                setReviewingPhotoId(req.id);
+                                try {
+                                  await onApproveDeletePhoto(req.id, { deleteFromDrive: false });
+                                } finally {
+                                  setReviewingPhotoId(null);
+                                  setConfirmingDriveReqId(null);
+                                }
+                              }}
+                              className="cursor-pointer rounded-lg border border-[#D8B48A]/70 bg-white px-2.5 py-1 font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-50"
+                            >
+                              Wall Only
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmingDriveReqId(null)}
+                              className="cursor-pointer rounded-lg px-2 py-1 text-[#6B4C52] hover:bg-[#FAF0E6]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Dedicated Google Drive Account & Single-Folder Storage Panel */}
+              <div className="rounded-2xl border border-[#D8B48A]/65 bg-gradient-to-b from-[#FFFDF9] to-[#FFF6EB] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-[#7A1C38]">
+                    <HardDrive className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                    <span>Google Drive Storage</span>
+                  </p>
+                  <span className="truncate font-sans text-[11px] font-medium text-[#6B4C52]">
+                    {driveConnected
+                      ? driveAccountEmail || 'Connected'
+                      : 'Not connected'}
+                  </span>
+                </div>
+                <p className="mt-1 font-sans text-[11px] leading-relaxed text-[#6B4C52]">
+                  Connect <strong className="font-semibold text-[#692238]">{PREFERRED_DRIVE_EMAIL}</strong> to store all reception photos inside one <strong className="font-semibold text-[#692238]">public</strong> <strong className="font-semibold text-[#692238]">&ldquo;Rafid &amp; Dilruba Reception Photos&rdquo;</strong> folder (anyone with the link can view). Once connected, the Photo Wall automatically directs logged-in users to Google Drive.
+                </p>
+                {driveConnected &&
+                  driveAccountEmail &&
+                  driveAccountEmail.toLowerCase() !== PREFERRED_DRIVE_EMAIL.toLowerCase() && (
+                    <p className="mt-1.5 rounded-xl border border-[#D8B48A]/70 bg-[#FFF8EB] px-2.5 py-1.5 font-sans text-[11px] font-medium text-[#8B1E3F]">
+                      Connected to {driveAccountEmail}. Click Switch Account to use {PREFERRED_DRIVE_EMAIL}.
+                    </p>
+                  )}
+                {driveConnected && isSafeDriveViewUrl(driveFolderUrl) && sharedAlbumUrl === driveFolderUrl && (
+                  <p className="mt-1.5 font-sans text-[11px] font-medium text-[#4F6B46]">
+                    Public Drive link is live for logged-in users on the Photo Wall.
+                  </p>
+                )}
+                {drivePendingBackupCount > 0 && (
+                  <p className="mt-1 font-sans text-[11px] font-medium text-[#7A1C38]">
+                    {drivePendingBackupCount} photo{drivePendingBackupCount === 1 ? '' : 's'} still waiting to upload to Drive.
+                  </p>
+                )}
+
+                {driveConnected && (
+                  <label className="mt-2.5 flex cursor-pointer items-center gap-2 rounded-xl border border-[#D8B48A]/55 bg-white/85 px-3 py-2 text-[11px] text-[#5D4247]">
+                    <input
+                      type="checkbox"
+                      checked={driveAutoSync}
+                      onChange={(e) => onToggleDriveAutoSync(e.target.checked)}
+                      className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[#8B1E3F]"
+                    />
+                    <span>
+                      Auto-save new guest photos into this folder while this tab stays open
+                    </span>
+                  </label>
+                )}
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {!driveConnected ? (
+                    <button
+                      type="button"
+                      disabled={connectingDrive}
+                      tabIndex={isInteractive ? 0 : -1}
+                      onClick={async () => {
+                        setConnectingDrive(true);
+                        setDriveNote(null);
+                        try {
+                          await onConnectDrive();
+                          setDriveNote('Google Drive connected! Public folder link saved for logged-in users.');
+                        } catch (err) {
+                          setDriveNote(
+                            err instanceof Error && err.message
+                              ? err.message
+                              : 'Could not connect Google Drive.'
+                          );
+                        } finally {
+                          setConnectingDrive(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3.5 py-1.5 font-sans text-xs font-semibold text-white transition-transform hover:scale-[1.01] disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <HardDrive className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                      <span>
+                        {connectingDrive
+                          ? 'Opening Google...'
+                          : isSafeDriveViewUrl(sharedAlbumUrl)
+                          ? `Reconnect ${PREFERRED_DRIVE_EMAIL}`
+                          : `Connect ${PREFERRED_DRIVE_EMAIL}`}
+                      </span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={backingUpDrive}
+                        tabIndex={isInteractive ? 0 : -1}
+                        onClick={async () => {
+                          setBackingUpDrive(true);
+                          setDriveNote(null);
+                          try {
+                            const summary = await onBackupPhotosToDrive();
+                            setDriveNote(summary);
+                          } catch (err) {
+                            setDriveNote(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Could not save photos right now.'
+                            );
+                          } finally {
+                            setBackingUpDrive(false);
+                          }
+                        }}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3.5 py-1.5 font-sans text-xs font-semibold text-white transition-transform hover:scale-[1.01] disabled:cursor-wait disabled:opacity-60"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                        <span>
+                          {backingUpDrive
+                            ? 'Saving to folder...'
+                            : drivePendingBackupCount > 0
+                            ? `Upload ${drivePendingBackupCount} photo${drivePendingBackupCount === 1 ? '' : 's'} to Drive`
+                            : 'Sync All Photos to Drive'}
+                        </span>
+                      </button>
+                      {isSafeDriveViewUrl(driveFolderUrl) && (
+                        <>
+                          <a
+                            href={driveFolderUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-1.5 font-sans text-xs font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
+                          >
+                            <span>Open Folder</span>
+                            <ExternalLink className="h-3 w-3 text-[#8C646B]" aria-hidden="true" />
+                          </a>
+                          {sharedAlbumUrl !== driveFolderUrl && (
+                            <button
+                              type="button"
+                              disabled={savingAlbumUrl}
+                              onClick={async () => {
+                                setSavingAlbumUrl(true);
+                                setDriveNote(null);
+                                try {
+                                  await onSaveSharedAlbumUrl(driveFolderUrl);
+                                  setDriveNote('Shared Album button now points to your Drive folder.');
+                                } catch {
+                                  setDriveNote('Could not save folder link.');
+                                } finally {
+                                  setSavingAlbumUrl(false);
+                                }
+                              }}
+                              className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-1.5 font-sans text-xs font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-60"
+                            >
+                              Use as Shared Album
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        disabled={connectingDrive || backingUpDrive}
+                        onClick={async () => {
+                          setConnectingDrive(true);
+                          setDriveNote(null);
+                          try {
+                            await onConnectDrive();
+                            setDriveNote('Switched Google Drive account.');
+                          } catch (err) {
+                            setDriveNote(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Could not switch Drive account.'
+                            );
+                          } finally {
+                            setConnectingDrive(false);
+                          }
+                        }}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-1.5 font-sans text-xs font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-60"
+                      >
+                        {connectingDrive ? 'Switching...' : 'Switch Account'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backingUpDrive}
+                        onClick={() => {
+                          onDisconnectDrive();
+                          setDriveNote('Disconnected Google Drive.');
+                        }}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-xl px-2.5 py-1.5 font-sans text-xs font-medium text-[#6B4C52] hover:bg-[#FAF0E6] disabled:opacity-60"
+                      >
+                        Disconnect
+                      </button>
+                    </>
+                  )}
+                </div>
+                {(isSafeDriveViewUrl(driveFolderUrl) || isSafeDriveViewUrl(sharedAlbumUrl)) && (() => {
+                  const activeDriveLink = isSafeDriveViewUrl(driveFolderUrl)
+                    ? driveFolderUrl
+                    : sharedAlbumUrl;
+                  return (
+                    <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3 py-1.5">
+                      <a
+                        href={activeDriveLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-w-0 flex-1 truncate font-sans text-[11px] font-medium text-[#7A1C38] underline decoration-[#D8B48A] underline-offset-2 hover:text-[#A6264B]"
+                      >
+                        {activeDriveLink}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(activeDriveLink);
+                            setCopiedDriveUrl(true);
+                            window.setTimeout(() => setCopiedDriveUrl(false), 2000);
+                          } catch {
+                            setDriveNote('Could not copy link automatically.');
+                          }
+                        }}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#D8B48A]/70 bg-white px-2.5 py-1 font-sans text-[10px] font-semibold text-[#7A1C38] hover:bg-[#FAF0E6]"
+                      >
+                        {copiedDriveUrl ? (
+                          <>
+                            <Check className="h-3 w-3 text-[#4F6B46]" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3 text-[#A6264B]" aria-hidden="true" />
+                            <span>Copy Link</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })()}
+                {(driveBackupStatus || driveNote) && (
+                  <p role="status" aria-live="polite" className="mt-1.5 font-sans text-[11px] font-medium text-[#7A1C38]">
+                    {driveBackupStatus || driveNote}
+                  </p>
+                )}
+              </div>
+
+              {/* Shared Photo Album Link Editor */}
+              <div className="rounded-2xl border border-[#D8B48A]/50 bg-white/85 p-3.5">
+                <label
+                  htmlFor="admin-shared-album-url"
+                  className="block font-sans text-xs font-semibold text-[#7A1C38]"
+                >
+                  Shared Photo Album Link
+                </label>
+                <p className="mt-0.5 font-sans text-[11px] text-[#6B4C52]">
+                  Paste your Google Photos or Google Drive HTTPS link so guests can open and upload reception photos.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <input
+                    id="admin-shared-album-url"
+                    type="url"
+                    maxLength={PHOTO_WALL_MAX_URL_LENGTH}
+                    value={albumUrlDraft}
+                    onChange={(e) => {
+                      setAlbumUrlDraft(e.target.value);
+                      setAlbumUrlNote(null);
+                    }}
+                    placeholder="https://photos.app.goo.gl/..."
+                    className="min-w-0 flex-1 select-text rounded-xl border border-[#D8B48A]/65 bg-white px-3 py-2 font-sans text-xs text-[#4E3439] placeholder:text-[#9C7D83] focus:border-[#A6264B] focus:outline-none focus:ring-2 focus:ring-[#A6264B]/20"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingAlbumUrl}
+                    tabIndex={isInteractive ? 0 : -1}
+                    onClick={async () => {
+                      const trimmed = albumUrlDraft.trim();
+                      if (
+                        trimmed.length < PHOTO_WALL_MIN_URL_LENGTH ||
+                        trimmed.length > PHOTO_WALL_MAX_URL_LENGTH ||
+                        !PHOTO_WALL_URL_PATTERN.test(trimmed)
+                      ) {
+                        setAlbumUrlNote('Enter a valid https:// link (12–400 characters).');
+                        return;
+                      }
+                      setSavingAlbumUrl(true);
+                      setAlbumUrlNote(null);
+                      try {
+                        await onSaveSharedAlbumUrl(trimmed);
+                        setAlbumUrlNote('Shared album link saved.');
+                      } catch {
+                        setAlbumUrlNote('Could not save link right now.');
+                      } finally {
+                        setSavingAlbumUrl(false);
+                      }
+                    }}
+                    className="min-h-[36px] shrink-0 cursor-pointer rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3.5 py-1.5 font-sans text-xs font-semibold text-white transition-transform hover:scale-[1.02] active:scale-95 disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap"
+                  >
+                    {savingAlbumUrl ? 'Saving...' : 'Save Link'}
+                  </button>
+                  {sharedAlbumUrl && (
+                    <button
+                      type="button"
+                      disabled={savingAlbumUrl}
+                      tabIndex={isInteractive ? 0 : -1}
+                      onClick={async () => {
+                        setSavingAlbumUrl(true);
+                        setAlbumUrlNote(null);
+                        try {
+                          await onClearSharedAlbumUrl();
+                          setAlbumUrlDraft('');
+                          setAlbumUrlNote('Shared album link removed.');
+                        } catch {
+                          setAlbumUrlNote('Could not remove link right now.');
+                        } finally {
+                          setSavingAlbumUrl(false);
+                        }
+                      }}
+                      className="min-h-[36px] shrink-0 cursor-pointer rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-1.5 font-sans text-xs font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                {albumUrlNote && (
+                  <p role="status" aria-live="polite" className="mt-1.5 font-sans text-[11px] font-medium text-[#7A1C38]">
+                    {albumUrlNote}
+                  </p>
+                )}
+              </div>
+
               {missingLegacyCount > 0 && (
                 <button
                   type="button"

@@ -56,7 +56,7 @@ export const WeddingCountdown: React.FC = () => {
     return (
       <div className="mt-4 text-center">
         <p className="font-serif text-lg sm:text-xl italic font-medium text-[#8B1E3F]">
-          Today is the day we say &ldquo;I do&rdquo;!
+          Today is our wedding reception!
         </p>
       </div>
     );
@@ -66,7 +66,7 @@ export const WeddingCountdown: React.FC = () => {
     return (
       <div className="mt-4 text-center">
         <p className="font-serif text-lg sm:text-xl italic font-medium text-[#8B1E3F]">
-          Married &amp; celebrating forever together
+          Celebrating our wedding reception &amp; forever together
         </p>
       </div>
     );
@@ -81,11 +81,11 @@ export const WeddingCountdown: React.FC = () => {
 
   return (
     <div
-      aria-label="Countdown to our wedding day"
+      aria-label="Countdown to our wedding reception"
       className="mx-auto mt-5 flex flex-col items-center"
     >
       <p className="mb-2.5 text-xs font-medium tracking-wider text-[#8C646B]">
-        Counting down to our forever
+        Counting down to our reception evening
       </p>
       <div className="grid grid-cols-4 divide-x divide-[#D8B48A]/45 rounded-2xl border border-[#D8B48A]/50 bg-[#FFFDF9]/90 px-2 py-2.5 sm:px-4 sm:py-3 shadow-xs">
         {units.map((unit) => (

@@ -285,3 +285,142 @@ export function playRomanticSparkChime(enabled: boolean, pitchOffset = 0): void 
   });
 }
 
+let cachedNoiseBuffer: AudioBuffer | null = null;
+function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (cachedNoiseBuffer && cachedNoiseBuffer.sampleRate === ctx.sampleRate) {
+    return cachedNoiseBuffer;
+  }
+  const length = Math.floor(ctx.sampleRate * 0.65);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  cachedNoiseBuffer = buffer;
+  return buffer;
+}
+
+export function playFireworkLaunchSound(enabled: boolean): void {
+  if (!enabled) return;
+
+  withRunningAudio((ctx, bus) => {
+    const now = ctx.currentTime + 0.004;
+    try {
+      const noise = ctx.createBufferSource();
+      noise.buffer = getNoiseBuffer(ctx);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(2.6, now);
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.exponentialRampToValueAtTime(1650, now + 0.34);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.022, now + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(bus);
+      noise.start(now);
+      noise.stop(now + 0.4);
+    } catch {
+      // Ignore Web Audio policy errors
+    }
+  });
+}
+
+export function playFireworkBurstSound(
+  enabled: boolean,
+  pitchOffset = 0,
+  intensity = 1
+): void {
+  if (!enabled) return;
+
+  withRunningAudio((ctx, bus) => {
+    const now = ctx.currentTime + 0.006;
+    const scale = Math.min(1.3, Math.max(0.7, intensity));
+    try {
+      // 1. Warm distant muffled bass thump (cinema-soft, never harsh)
+      const thumpOsc = ctx.createOscillator();
+      const thumpGain = ctx.createGain();
+      thumpOsc.type = 'sine';
+      thumpOsc.frequency.setValueAtTime(128 - (pitchOffset % 3) * 10, now);
+      thumpOsc.frequency.exponentialRampToValueAtTime(38, now + 0.28);
+      thumpGain.gain.setValueAtTime(0.0001, now);
+      thumpGain.gain.linearRampToValueAtTime(0.11 * scale, now + 0.012);
+      thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      thumpOsc.connect(thumpGain);
+      thumpGain.connect(bus);
+      thumpOsc.start(now);
+      thumpOsc.stop(now + 0.38);
+
+      // 2. Soft silk bloom air rush
+      const noise = ctx.createBufferSource();
+      noise.buffer = getNoiseBuffer(ctx);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(0.95, now);
+      filter.frequency.setValueAtTime(1180 + (pitchOffset % 4) * 110, now);
+      filter.frequency.exponentialRampToValueAtTime(210, now + 0.42);
+
+      const popGain = ctx.createGain();
+      popGain.gain.setValueAtTime(0.0001, now);
+      popGain.gain.linearRampToValueAtTime(0.072 * scale, now + 0.014);
+      popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+
+      noise.connect(filter);
+      filter.connect(popGain);
+      popGain.connect(bus);
+      noise.start(now);
+      noise.stop(now + 0.56);
+
+      // 3. Delicate falling gold shimmer crackle harmonics
+      const baseIdx = Math.abs(pitchOffset) % (ROMANTIC_SCALE.length - 3);
+      const sparkles = [
+        ROMANTIC_SCALE[baseIdx + 2] * 2,
+        ROMANTIC_SCALE[baseIdx + 3] * 2,
+        ROMANTIC_SCALE[baseIdx + 1] * 2,
+        ROMANTIC_SCALE[baseIdx + 2] * 3,
+      ];
+      sparkles.forEach((freq, i) => {
+        const start = now + 0.07 + i * 0.072 + Math.random() * 0.03;
+        playHarpPluck(
+          ctx,
+          bus,
+          freq,
+          start,
+          (0.022 - i * 0.0035) * scale,
+          0.85 + i * 0.14
+        );
+      });
+
+      // 4. Tiny distant crackle micro-pops as stars linger
+      const crackleCount = intensity > 1.05 ? 4 : 2;
+      for (let c = 0; c < crackleCount; c++) {
+        const cTime = now + 0.24 + c * 0.095 + Math.random() * 0.08;
+        const cNoise = ctx.createBufferSource();
+        cNoise.buffer = getNoiseBuffer(ctx);
+        const cFilter = ctx.createBiquadFilter();
+        cFilter.type = 'highpass';
+        cFilter.frequency.setValueAtTime(3200 + Math.random() * 1400, cTime);
+        const cGain = ctx.createGain();
+        cGain.gain.setValueAtTime(0.0001, cTime);
+        cGain.gain.linearRampToValueAtTime(0.014 * scale, cTime + 0.004);
+        cGain.gain.exponentialRampToValueAtTime(0.0001, cTime + 0.055);
+        cNoise.connect(cFilter);
+        cFilter.connect(cGain);
+        cGain.connect(bus);
+        cNoise.start(cTime, Math.random() * 0.2, 0.06);
+        cNoise.stop(cTime + 0.07);
+      }
+    } catch {
+      // Ignore Web Audio policy errors
+    }
+  });
+}
+
+
+

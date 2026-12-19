@@ -89,6 +89,114 @@
         }
       },
       "required": ["uid", "name", "email", "createdAt", "updatedAt"]
+    },
+    "PhotoWallSettings": {
+      "title": "PhotoWallSettings",
+      "description": "Publicly readable reception photo wall configuration storing the optional shared Google Photos or Drive album link.",
+      "type": "object",
+      "properties": {
+        "albumUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "HTTPS URL pointing to the shared Google Photos or Drive reception album.",
+          "minLength": 12,
+          "maxLength": 400,
+          "pattern": "^https://[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}(/.*)?$"
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who updated the album link.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the album link was last updated."
+        }
+      },
+      "required": ["albumUrl", "updatedBy", "updatedAt"]
+    },
+    "ReceptionPhoto": {
+      "title": "ReceptionPhoto",
+      "description": "Publicly viewable compressed wedding reception photo stored in Firestore with zero PII.",
+      "type": "object",
+      "properties": {
+        "imageData": {
+          "type": "string",
+          "description": "Compressed JPEG or WebP base64 data URL (EXIF stripped, max 240,000 chars).",
+          "minLength": 100,
+          "maxLength": 240000
+        },
+        "caption": {
+          "type": "string",
+          "description": "Optional short caption for the reception photo.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "uploaderName": {
+          "type": "string",
+          "description": "Display name shown under the photo.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the guest who uploaded the photo.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "heartCount": {
+          "type": "integer",
+          "description": "Total number of heart likes on the photo."
+        },
+        "lastHeartAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent heart reaction."
+        },
+        "deleteRequestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the original uploader requested deletion pending admin approval."
+        },
+        "deleteRequestedBy": {
+          "type": "string",
+          "description": "Firebase Auth UID of the uploader requesting deletion (must match authorId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deleteRequestReason": {
+          "type": "string",
+          "description": "Optional short note from the uploader explaining why they want the photo removed.",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "driveFileId": {
+          "type": "string",
+          "description": "Optional Google Drive file ID for the full-quality archived copy of this photo.",
+          "minLength": 10,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "driveViewUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional HTTPS Google Drive view link for opening or downloading the full-quality photo.",
+          "minLength": 25,
+          "maxLength": 260,
+          "pattern": "^https://drive\\.google\\.com/[a-zA-Z0-9_\\-/?=&%.]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the photo was uploaded."
+        }
+      },
+      "required": ["imageData", "caption", "uploaderName", "authorId", "createdAt"]
     }
   },
   "firestore": {
@@ -103,6 +211,18 @@
         "$ref": "#/entities/Guest"
       },
       "description": "PII-isolated guest directory documenting each guest's verified email, name, and optional phone number."
+    },
+    "/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/PhotoWallSettings"
+      },
+      "description": "Admin-managed public invitation settings (specifically photoWall holding the shared HTTPS reception album URL)."
+    },
+    "/photos/{photoId}": {
+      "schema": {
+        "$ref": "#/entities/ReceptionPhoto"
+      },
+      "description": "Publicly viewable gallery of compressed wedding reception photos uploaded by guests (zero PII)."
     }
   }
 }
