@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { User } from 'firebase/auth';
 import {
   Award,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ADMIN_EMAIL,
@@ -33,6 +35,7 @@ import {
   PHOTO_WALL_MIN_URL_LENGTH,
   PHOTO_WALL_URL_PATTERN,
   PREFERRED_DRIVE_EMAIL,
+  preloadGoogleIdentityScript,
 } from '../firebase';
 import { isSafeDriveViewUrl } from '../utils/googleDrive';
 import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/driveBridge';
@@ -179,6 +182,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [showRedirectOption, setShowRedirectOption] = useState(false);
   const [nameRequiredError, setNameRequiredError] = useState(false);
   const [lastSentBlessing, setLastSentBlessing] = useState<SentBlessingReceipt | null>(null);
+  const [pendingPresetWish, setPendingPresetWish] = useState<string | null>(null);
+  const [confirmNameError, setConfirmNameError] = useState(false);
 
   useEffect(() => {
     setAlbumUrlDraft(sharedAlbumUrl);
@@ -191,11 +196,40 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     ? LEGACY_BLESSINGS.filter((item) => !wishes.some((w) => w.id === item.id)).length
     : 0;
 
-  const prefilledUidRef = React.useRef<string | null>(null);
+  // Preload Google Identity script ahead of time so mobile Safari/Chrome
+  // allow the Drive OAuth popup synchronously on tap.
+  useEffect(() => {
+    if (isAdmin && !driveBridgeConfigured) {
+      preloadGoogleIdentityScript();
+    }
+  }, [isAdmin, driveBridgeConfigured]);
+
   const nameInputRef = React.useRef<HTMLInputElement>(null);
+  const confirmNameInputRef = React.useRef<HTMLInputElement>(null);
   const inIframe = isEmbeddedIframe();
   const isMobile = isMobileDevice();
   const inAppWebView = isInAppBrowser();
+
+  useEffect(() => {
+    if (!pendingPresetWish) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => {
+      confirmNameInputRef.current?.focus();
+    }, 60);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        setPendingPresetWish(null);
+        setConfirmNameError(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pendingPresetWish, submitting]);
 
   // Restore draft wish if returning from a mobile redirect sign-in
   useEffect(() => {
@@ -264,23 +298,16 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     };
   }, [signingIn, submitting, user, inIframe, isMobile, inAppWebView]);
 
-  // Pre-fill name & optional phone from saved guest document once per signed-in user (never pre-fill from raw email prefix)
+  // Never auto-fill sender name — guests must always enter their name manually before sending
   useEffect(() => {
     if (!user) {
-      prefilledUidRef.current = null;
       setPhoneNumber('');
       return;
     }
     setSigningIn(false);
     setShowRedirectOption(false);
     setShowNewTabHint(false);
-    if (currentGuestProfile && prefilledUidRef.current !== user.uid) {
-      prefilledUidRef.current = user.uid;
-      const emailPrefix = user.email?.split('@')[0] ?? '';
-      if (currentGuestProfile.name && currentGuestProfile.name !== emailPrefix) {
-        setSenderName((prev) => prev || currentGuestProfile.name);
-        setNameRequiredError(false);
-      }
+    if (currentGuestProfile?.phone) {
       setPhoneNumber((prev) => prev || currentGuestProfile.phone || '');
     }
   }, [currentGuestProfile, user]);
@@ -398,8 +425,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     setShowRedirectOption(!inIframe && isMobile);
   };
 
-  const submitWish = async (rawText: string, clearInput = false) => {
-    if (submitting || signingIn) return;
+  const submitWish = async (rawText: string, clearInput = false): Promise<boolean> => {
+    if (submitting || signingIn) return false;
 
     const cleanSender = senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
     if (!cleanSender) {
@@ -408,11 +435,11 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       setShowNewTabHint(false);
       setShowRedirectOption(false);
       nameInputRef.current?.focus();
-      return;
+      return false;
     }
 
     const cleanText = rawText.trim().slice(0, BLESSING_MAX_TEXT_LENGTH);
-    if (!cleanText) return;
+    if (!cleanText) return false;
 
     const cleanPhone = phoneNumber.trim().slice(0, GUEST_MAX_PHONE_LENGTH);
 
@@ -420,11 +447,12 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       setStatusNote('Phone number can only include numbers, +, -, (), spaces, and dots.');
       setShowNewTabHint(false);
       setShowRedirectOption(false);
-      return;
+      return false;
     }
 
     primeWebAudio();
     setNameRequiredError(false);
+    setConfirmNameError(false);
     setSubmitting(true);
     setStatusNote(null);
     setShowNewTabHint(false);
@@ -432,6 +460,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
     try {
       const receipt = await onSendWish(cleanText, cleanSender, cleanPhone);
+      // Always clear sender name after posting so each blessing requires entering a name manually
+      setSenderName('');
       if (clearInput) {
         setWishText('');
       }
@@ -439,10 +469,28 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         setLastSentBlessing(receipt);
         onLaunchSkyLantern(receipt);
       }
+      return true;
     } catch (err) {
       handleAuthOrSendError(err, 'wish');
+      return false;
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmPresetWish = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!pendingPresetWish || submitting || signingIn) return;
+    const cleanSender = senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
+    if (!cleanSender) {
+      setConfirmNameError(true);
+      confirmNameInputRef.current?.focus();
+      return;
+    }
+    const ok = await submitWish(pendingPresetWish, false);
+    if (ok) {
+      setPendingPresetWish(null);
+      setConfirmNameError(false);
     }
   };
 
@@ -578,15 +626,22 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         </div>
       )}
 
-      {/* One-Tap Preset Wish Buttons */}
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+      {/* Quick Wish Buttons (Always asks for confirmation + manual name before sending) */}
+      <p className="mt-4 font-sans text-[11px] font-medium text-[#8C646B]">
+        Tap a quick wish to preview &amp; confirm, or write your own below
+      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         {PRESET_WISHES.map((wish) => (
           <button
             key={wish}
             type="button"
             disabled={submitting}
             tabIndex={isInteractive ? 0 : -1}
-            onClick={() => void submitWish(wish, false)}
+            onClick={() => {
+              setConfirmNameError(false);
+              setStatusNote(null);
+              setPendingPresetWish(wish);
+            }}
             className="min-h-[40px] cursor-pointer rounded-xl border border-[#D8B48A]/65 bg-white/85 px-3.5 py-2 font-sans text-xs sm:text-sm font-medium text-[#6B3B45] shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[#A6264B]/50 hover:bg-[#FFF9F3] hover:text-[#7A1C38] active:scale-95 disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
           >
             {wish}
@@ -594,40 +649,48 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         ))}
       </div>
 
-      {/* Custom Short Blessing + Mandatory Name + Optional Phone Form */}
+      {/* Custom Short Blessing + Mandatory Manual Name + Optional Phone Form */}
       <form
         noValidate
         onSubmit={handleFormSubmit}
-        className="mx-auto mt-4 flex max-w-lg flex-col gap-2"
+        className="mx-auto mt-4 flex max-w-lg flex-col gap-2 text-left"
       >
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <input
-            ref={nameInputRef}
-            type="text"
-            required
-            aria-required="true"
-            aria-invalid={nameRequiredError}
-            tabIndex={isInteractive ? 0 : -1}
-            value={senderName}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSenderName(val);
-              if (val.trim()) {
-                setNameRequiredError(false);
-                if (statusNote === 'Please enter your name before sending a blessing.') {
-                  setStatusNote(null);
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+          <div className="flex-1">
+            <input
+              ref={nameInputRef}
+              type="text"
+              required
+              autoComplete="off"
+              aria-required="true"
+              aria-invalid={nameRequiredError}
+              tabIndex={isInteractive ? 0 : -1}
+              value={senderName}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSenderName(val);
+                if (val.trim()) {
+                  setNameRequiredError(false);
+                  if (statusNote === 'Please enter your name before sending a blessing.') {
+                    setStatusNote(null);
+                  }
                 }
-              }
-            }}
-            maxLength={BLESSING_MAX_SENDER_LENGTH}
-            placeholder="Your name *"
-            aria-label="Your name (required)"
-            className={`min-h-[44px] flex-1 rounded-xl border px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] transition-colors focus:outline-none ${
-              nameRequiredError
-                ? 'border-[#B92D49] bg-[#FFF5F7] ring-2 ring-[#B92D49]/20 focus:border-[#8B1E3F]'
-                : 'border-[#D8B48A]/60 bg-white/90 focus:border-[#8B1E3F]'
-            }`}
-          />
+              }}
+              maxLength={BLESSING_MAX_SENDER_LENGTH}
+              placeholder="Your name * (required)"
+              aria-label="Your name (required)"
+              className={`min-h-[44px] w-full rounded-xl border px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] transition-colors focus:outline-none ${
+                nameRequiredError
+                  ? 'border-[#B92D49] bg-[#FFF5F7] ring-2 ring-[#B92D49]/20 focus:border-[#8B1E3F]'
+                  : 'border-[#D8B48A]/60 bg-white/90 focus:border-[#8B1E3F]'
+              }`}
+            />
+            {nameRequiredError && (
+              <p className="mt-1 px-1 font-sans text-[11px] font-medium text-[#A6264B]">
+                Please type your name before sending.
+              </p>
+            )}
+          </div>
           <input
             type="tel"
             tabIndex={isInteractive ? 0 : -1}
@@ -641,22 +704,29 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-          <textarea
-            rows={2}
-            tabIndex={isInteractive ? 0 : -1}
-            value={wishText}
-            onChange={(e) => setWishText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void submitWish(wishText, true);
-              }
-            }}
-            maxLength={BLESSING_MAX_TEXT_LENGTH}
-            placeholder="Write a warm wish..."
-            aria-label="Write a warm wish for Rafid and Dilruba"
-            className="min-h-[52px] flex-1 resize-none rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2.5 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
-          />
+          <div className="relative flex-1">
+            <textarea
+              rows={2}
+              tabIndex={isInteractive ? 0 : -1}
+              value={wishText}
+              onChange={(e) => setWishText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void submitWish(wishText, true);
+                }
+              }}
+              maxLength={BLESSING_MAX_TEXT_LENGTH}
+              placeholder="Write a warm wish..."
+              aria-label="Write a warm wish for Rafid and Dilruba"
+              className="min-h-[58px] w-full resize-none rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2.5 pb-5 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
+            />
+            {wishText.length > 0 && (
+              <span className="pointer-events-none absolute bottom-1.5 right-3 font-sans text-[10px] tabular-nums text-[#9D7F84]">
+                {wishText.length}/{BLESSING_MAX_TEXT_LENGTH}
+              </span>
+            )}
+          </div>
           <button
             type="submit"
             tabIndex={isInteractive ? 0 : -1}
@@ -1450,6 +1520,135 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
           )}
         </div>
       )}
+      {/* Confirmation Modal for Instant Preset Wishes (portaled to body so it always centers cleanly) */}
+      {pendingPresetWish &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm sending blessing"
+            onClick={() => {
+              if (!submitting) {
+                setPendingPresetWish(null);
+                setConfirmNameError(false);
+              }
+            }}
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-[#1E0C16]/75 p-4 backdrop-blur-xs select-none"
+          >
+            <form
+              noValidate
+              onSubmit={(e) => void handleConfirmPresetWish(e)}
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-sm rounded-3xl border border-[#D8B48A]/80 bg-gradient-to-b from-[#FFFDF9] via-[#FDF5ED] to-[#F8E7DF] p-5 sm:p-6 text-center shadow-[0_28px_70px_-14px_rgba(32,10,20,0.62)]"
+            >
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setPendingPresetWish(null);
+                  setConfirmNameError(false);
+                }}
+                aria-label="Close confirmation dialog"
+                className="absolute right-3.5 top-3.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#D8B48A]/65 bg-white/95 text-[#7A1C38] hover:bg-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-[#FAF0E6] text-[#A6264B]">
+                <Sparkles className="h-5 w-5" aria-hidden="true" />
+              </div>
+
+              <h4 className="mt-2 font-serif text-2xl font-semibold text-[#7A1C38]">
+                Send This Blessing?
+              </h4>
+
+              <p className="mt-2 rounded-2xl border border-[#D8B48A]/60 bg-white/85 px-4 py-3 font-serif text-lg italic font-medium text-[#5E1128]">
+                &ldquo;{pendingPresetWish}&rdquo;
+              </p>
+
+              <div className="mt-4 space-y-2.5 text-left">
+                <div>
+                  <label
+                    htmlFor="confirm-blessing-name"
+                    className="block font-sans text-[11px] font-semibold text-[#692238]"
+                  >
+                    Your name * (required)
+                  </label>
+                  <input
+                    ref={confirmNameInputRef}
+                    id="confirm-blessing-name"
+                    type="text"
+                    required
+                    autoComplete="off"
+                    aria-required="true"
+                    aria-invalid={confirmNameError}
+                    maxLength={BLESSING_MAX_SENDER_LENGTH}
+                    value={senderName}
+                    onChange={(e) => {
+                      setSenderName(e.target.value);
+                      if (e.target.value.trim()) {
+                        setConfirmNameError(false);
+                        setNameRequiredError(false);
+                      }
+                    }}
+                    placeholder="Type your name"
+                    className={`mt-1 min-h-[44px] w-full select-text rounded-xl border px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:outline-none ${
+                      confirmNameError
+                        ? 'border-[#B92D49] bg-[#FFF5F7] ring-2 ring-[#B92D49]/20 focus:border-[#8B1E3F]'
+                        : 'border-[#D8B48A]/70 bg-white focus:border-[#8B1E3F]'
+                    }`}
+                  />
+                  {confirmNameError && (
+                    <p className="mt-1 font-sans text-[11px] font-medium text-[#A6264B]">
+                      Please enter your name before sending this blessing.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="confirm-blessing-phone"
+                    className="block font-sans text-[11px] font-medium text-[#692238]"
+                  >
+                    Phone number (optional)
+                  </label>
+                  <input
+                    id="confirm-blessing-phone"
+                    type="tel"
+                    maxLength={GUEST_MAX_PHONE_LENGTH}
+                    value={phoneNumber}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
+                    placeholder="Optional"
+                    className="mt-1 min-h-[42px] w-full select-text rounded-xl border border-[#D8B48A]/70 bg-white px-3.5 py-2 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setPendingPresetWish(null);
+                    setConfirmNameError(false);
+                  }}
+                  className="min-h-[44px] flex-1 cursor-pointer rounded-xl border border-[#D8B48A]/75 bg-white px-3 py-2 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3 py-2 font-sans text-xs sm:text-sm font-semibold text-white shadow-xs transition-transform hover:scale-[1.01] disabled:cursor-wait disabled:opacity-60"
+                >
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{submitting ? 'Sending...' : 'Confirm & Send'}</span>
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

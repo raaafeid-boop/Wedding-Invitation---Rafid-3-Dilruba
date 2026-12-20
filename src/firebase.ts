@@ -319,6 +319,12 @@ function loadGoogleIdentityScript(): Promise<void> {
   return gisLoadPromise;
 }
 
+export function preloadGoogleIdentityScript(): void {
+  if (typeof window === 'undefined') return;
+  if (window.google?.accounts?.oauth2?.initTokenClient) return;
+  void loadGoogleIdentityScript().catch(() => {});
+}
+
 export function isEmbeddedIframe(): boolean {
   try {
     return typeof window !== 'undefined' && window.self !== window.top;
@@ -375,7 +381,16 @@ export async function connectGoogleDrive(options?: {
   if (!clientId) {
     throw new Error('Google Drive client configuration is missing.');
   }
-  await loadGoogleIdentityScript();
+  if (isInAppBrowser()) {
+    throw new Error(
+      'In-app browsers (WhatsApp, Messenger, Instagram) block Google Drive popups. Tap the menu and choose "Open in Safari" or "Open in Chrome".'
+    );
+  }
+  // Only await script loading when not yet ready; when preloaded, run
+  // requestAccessToken() synchronously in the tap gesture so mobile Safari/Chrome allow it.
+  if (!window.google?.accounts?.oauth2?.initTokenClient) {
+    await loadGoogleIdentityScript();
+  }
   const oauth2 = window.google?.accounts?.oauth2;
   if (!oauth2?.initTokenClient) {
     throw new Error('Google sign-in is unavailable in this browser.');
@@ -422,7 +437,9 @@ export async function connectGoogleDrive(options?: {
         } else if (err?.type === 'popup_failed_to_open') {
           reject(
             new Error(
-              'Popup was blocked. Please allow popups or open the invitation in a new tab.'
+              isMobileDevice()
+                ? 'Your phone browser blocked the Google popup. Allow popups for this site (Settings → Safari/Chrome) and tap again.'
+                : 'Popup was blocked. Please allow popups or open the invitation in a new tab.'
             )
           );
         } else {
