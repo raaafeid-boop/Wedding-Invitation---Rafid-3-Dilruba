@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import { Check, Copy, Download, Heart, QrCode, X } from 'lucide-react';
 
@@ -66,10 +67,8 @@ function drawVectorHeart(
   ctx.restore();
 }
 
-function buildShareBaseUrl(): string {
-  if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${window.location.pathname}`;
-}
+const PUBLIC_INVITATION_URL =
+  'https://raaafeid-boop.github.io/Wedding-Invitation---Rafid-3-Dilruba/';
 
 export const PhotoWallQrModal: React.FC<PhotoWallQrModalProps> = ({ open, onClose }) => {
   const [mode, setMode] = useState<QrTargetMode>('photo-wall');
@@ -79,10 +78,19 @@ export const PhotoWallQrModal: React.FC<PhotoWallQrModalProps> = ({ open, onClos
   const [note, setNote] = useState<string | null>(null);
 
   const targetUrl = useMemo(() => {
-    const base = buildShareBaseUrl();
-    if (!base) return '';
-    return mode === 'photo-wall' ? `${base}#photo-wall` : base;
+    return mode === 'photo-wall'
+      ? `${PUBLIC_INVITATION_URL}#photo-wall`
+      : PUBLIC_INVITATION_URL;
   }, [mode]);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !targetUrl) return;
@@ -273,13 +281,13 @@ export const PhotoWallQrModal: React.FC<PhotoWallQrModalProps> = ({ open, onClos
     }
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Scan QR code to open photo wall or invitation"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#23101C]/72 p-4 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#23101C]/72 p-4 backdrop-blur-xs select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -398,6 +406,7 @@ export const PhotoWallQrModal: React.FC<PhotoWallQrModalProps> = ({ open, onClos
           </p>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

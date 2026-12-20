@@ -66,6 +66,7 @@ interface WeddingAnnouncementProps {
   onDismissDeleteRequest: (photoId: string) => Promise<void>;
   onSignInForPhoto: () => Promise<User | null>;
   driveConnected: boolean;
+  driveBridgeConfigured: boolean;
   driveAccountEmail: string | null;
   driveFolderUrl: string;
   driveBackupStatus: string | null;
@@ -74,6 +75,8 @@ interface WeddingAnnouncementProps {
   onConnectDrive: () => Promise<void>;
   onDisconnectDrive: () => void;
   onBackupPhotosToDrive: () => Promise<string>;
+  onTestDriveBridge: () => Promise<string>;
+  onSyncDriveBridgeLinks: () => Promise<string>;
 }
 
 export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.memo(({
@@ -108,6 +111,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   onDismissDeleteRequest,
   onSignInForPhoto,
   driveConnected,
+  driveBridgeConfigured,
   driveAccountEmail,
   driveFolderUrl,
   driveBackupStatus,
@@ -116,6 +120,8 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   onConnectDrive,
   onDisconnectDrive,
   onBackupPhotosToDrive,
+  onTestDriveBridge,
+  onSyncDriveBridgeLinks,
 }) => {
   const [calendarMenuOpen, setCalendarMenuOpen] = useState(false);
   const calendarMenuRef = useRef<HTMLDivElement>(null);
@@ -353,6 +359,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           onApproveDeletePhoto={onDeletePhoto}
           onDismissDeleteRequest={onDismissDeleteRequest}
           driveConnected={driveConnected}
+          driveBridgeConfigured={driveBridgeConfigured}
           driveAccountEmail={driveAccountEmail}
           driveFolderUrl={driveFolderUrl}
           drivePendingBackupCount={drivePendingBackupCount}
@@ -362,12 +369,15 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           onConnectDrive={onConnectDrive}
           onDisconnectDrive={onDisconnectDrive}
           onBackupPhotosToDrive={onBackupPhotosToDrive}
+          onTestDriveBridge={onTestDriveBridge}
+          onSyncDriveBridgeLinks={onSyncDriveBridgeLinks}
         />
 
         {/* Reception Camera & Public Photo Wall */}
         <ReceptionPhotoWall
           isInteractive={isInteractive}
           sharedAlbumUrl={sharedAlbumUrl}
+          driveBridgeConfigured={driveBridgeConfigured}
           user={user}
           defaultGuestName={currentGuestProfile?.name || user?.displayName || ''}
           photos={photos}

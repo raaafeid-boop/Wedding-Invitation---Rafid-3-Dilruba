@@ -35,6 +35,7 @@ import {
   PREFERRED_DRIVE_EMAIL,
 } from '../firebase';
 import { isSafeDriveViewUrl } from '../utils/googleDrive';
+import { GOOGLE_APPS_SCRIPT_CODE } from '../utils/driveBridge';
 import { isSafeStoredPhotoData } from '../utils/photoCompression';
 import { LEGACY_BLESSINGS } from '../data/legacyBlessings';
 import { primeWebAudio } from '../utils/sound';
@@ -93,6 +94,7 @@ interface ShowerOfBlessingsProps {
   ) => Promise<string | void>;
   onDismissDeleteRequest: (photoId: string) => Promise<void>;
   driveConnected: boolean;
+  driveBridgeConfigured: boolean;
   driveAccountEmail: string | null;
   driveFolderUrl: string;
   drivePendingBackupCount: number;
@@ -102,6 +104,8 @@ interface ShowerOfBlessingsProps {
   onConnectDrive: () => Promise<void>;
   onDisconnectDrive: () => void;
   onBackupPhotosToDrive: () => Promise<string>;
+  onTestDriveBridge: () => Promise<string>;
+  onSyncDriveBridgeLinks: () => Promise<string>;
 }
 
 const PRESET_WISHES = [
@@ -135,6 +139,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   onApproveDeletePhoto,
   onDismissDeleteRequest,
   driveConnected,
+  driveBridgeConfigured,
   driveAccountEmail,
   driveFolderUrl,
   drivePendingBackupCount,
@@ -144,6 +149,8 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   onConnectDrive,
   onDisconnectDrive,
   onBackupPhotosToDrive,
+  onTestDriveBridge,
+  onSyncDriveBridgeLinks,
 }) => {
   const [senderName, setSenderName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -157,6 +164,10 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [confirmingDriveReqId, setConfirmingDriveReqId] = useState<string | null>(null);
   const [connectingDrive, setConnectingDrive] = useState(false);
   const [backingUpDrive, setBackingUpDrive] = useState(false);
+  const [testingBridge, setTestingBridge] = useState(false);
+  const [syncingBridgeLinks, setSyncingBridgeLinks] = useState(false);
+  const [showBridgeSetup, setShowBridgeSetup] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const [driveNote, setDriveNote] = useState<string | null>(null);
   const [copiedDriveUrl, setCopiedDriveUrl] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
@@ -739,7 +750,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                 {photoDeleteRequests.length > 0
                   ? ` · ${photoDeleteRequests.length} Delete Req`
                   : ''}
-                {!driveConnected ? ' · Drive Off' : ''}
+                {!driveBridgeConfigured && !driveConnected ? ' · Drive Off' : ''}
               </span>
             </span>
             {showAdminPanel ? (
@@ -884,15 +895,165 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                     <HardDrive className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
                     <span>Google Drive Storage</span>
                   </p>
-                  <span className="truncate font-sans text-[11px] font-medium text-[#6B4C52]">
-                    {driveConnected
+                  <span
+                    className={`truncate font-sans text-[11px] font-medium ${
+                      driveBridgeConfigured ? 'text-[#4F6B46]' : 'text-[#6B4C52]'
+                    }`}
+                  >
+                    {driveBridgeConfigured
+                      ? `Always Connected (24/7)${driveAccountEmail ? ` · ${driveAccountEmail}` : ''}`
+                      : driveConnected
                       ? driveAccountEmail || 'Connected'
                       : 'Not connected'}
                   </span>
                 </div>
-                <p className="mt-1 font-sans text-[11px] leading-relaxed text-[#6B4C52]">
-                  Connect <strong className="font-semibold text-[#692238]">{PREFERRED_DRIVE_EMAIL}</strong> to store all reception photos inside one <strong className="font-semibold text-[#692238]">public</strong> <strong className="font-semibold text-[#692238]">&ldquo;Rafid &amp; Dilruba Reception Photos&rdquo;</strong> folder (anyone with the link can view). Once connected, the Photo Wall automatically directs logged-in users to Google Drive.
-                </p>
+                {driveBridgeConfigured ? (
+                  <>
+                    <p className="mt-1 font-sans text-[11px] leading-relaxed text-[#4F6B46]">
+                      Permanent bridge is live. Every signed-in guest&apos;s full-quality original photo uploads straight to <strong className="font-semibold">{PREFERRED_DRIVE_EMAIL}</strong> automatically—no reconnecting ever needed.
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={testingBridge}
+                        onClick={async () => {
+                          setTestingBridge(true);
+                          setDriveNote(null);
+                          try {
+                            const msg = await onTestDriveBridge();
+                            setDriveNote(msg);
+                          } catch (err) {
+                            setDriveNote(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Could not reach the Drive bridge.'
+                            );
+                          } finally {
+                            setTestingBridge(false);
+                          }
+                        }}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3.5 py-1.5 font-sans text-xs font-semibold text-white transition-transform hover:scale-[1.01] disabled:opacity-60"
+                      >
+                        <HardDrive className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                        <span>{testingBridge ? 'Testing...' : 'Test Connection'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncingBridgeLinks}
+                        onClick={async () => {
+                          setSyncingBridgeLinks(true);
+                          setDriveNote(null);
+                          try {
+                            const msg = await onSyncDriveBridgeLinks();
+                            setDriveNote(msg);
+                          } catch (err) {
+                            setDriveNote(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Could not sync photo links.'
+                            );
+                          } finally {
+                            setSyncingBridgeLinks(false);
+                          }
+                        }}
+                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-1.5 font-sans text-xs font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-60"
+                      >
+                        {syncingBridgeLinks ? 'Syncing...' : 'Sync Photo Links'}
+                      </button>
+                      {drivePendingBackupCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={backingUpDrive}
+                          onClick={async () => {
+                            setBackingUpDrive(true);
+                            setDriveNote(null);
+                            try {
+                              const summary = await onBackupPhotosToDrive();
+                              setDriveNote(summary);
+                            } catch (err) {
+                              setDriveNote(
+                                err instanceof Error && err.message
+                                  ? err.message
+                                  : 'Could not upload photos to Google Drive.'
+                              );
+                            } finally {
+                              setBackingUpDrive(false);
+                            }
+                          }}
+                          className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#A6264B]/40 bg-[#FFF5F7] px-3 py-1.5 font-sans text-xs font-semibold text-[#7A1C38] hover:bg-[#FCE8EE] disabled:opacity-60"
+                        >
+                          <Download className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                          <span>
+                            {backingUpDrive
+                              ? 'Uploading...'
+                              : `Upload ${drivePendingBackupCount} to Drive`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-1 font-sans text-[11px] leading-relaxed text-[#6B4C52]">
+                      Connect <strong className="font-semibold text-[#692238]">{PREFERRED_DRIVE_EMAIL}</strong> to store all reception photos inside one <strong className="font-semibold text-[#692238]">public</strong> <strong className="font-semibold text-[#692238]">&ldquo;Rafid &amp; Dilruba Reception Photos&rdquo;</strong> folder (anyone with the link can view).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowBridgeSetup((v) => !v)}
+                      className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-3 py-1.5 font-sans text-[11px] font-semibold text-[#7A1C38] hover:bg-[#FAF0E6]"
+                    >
+                      <HardDrive className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                      <span>
+                        {showBridgeSetup
+                          ? 'Hide Permanent 24/7 Setup'
+                          : 'Set Up Permanent 24/7 Connection (No Reconnect)'}
+                      </span>
+                    </button>
+                    {showBridgeSetup && (
+                      <div className="mt-2 rounded-xl border border-[#D8B48A]/65 bg-white/95 p-3 font-sans text-[11px] leading-relaxed text-[#5D4247]">
+                        <ol className="list-decimal space-y-1 pl-4">
+                          <li>
+                            Signed in as <strong className="text-[#692238]">{PREFERRED_DRIVE_EMAIL}</strong>, open <a href="https://script.google.com/home/start" target="_blank" rel="noopener noreferrer" className="font-semibold text-[#7A1C38] underline">script.google.com</a> and click <strong className="text-[#692238]">New project</strong>.
+                          </li>
+                          <li>
+                            Copy the script below, paste it into <code className="rounded bg-[#FAF0E6] px-1">Code.gs</code>, and replace <code className="rounded bg-[#FAF0E6] px-1">PASTE_A_STRONG_SECRET_HERE</code> with a secret phrase.
+                          </li>
+                          <li>
+                            Click <strong className="text-[#692238]">Deploy → New deployment → Web app</strong>, set <strong className="text-[#692238]">Execute as: Me</strong> and <strong className="text-[#692238]">Who has access: Anyone</strong>, then authorize &amp; deploy.
+                          </li>
+                          <li>
+                            In AI Studio <strong className="text-[#692238]">Settings → Secrets</strong>, save <code className="rounded bg-[#FAF0E6] px-1">DRIVE_WEBHOOK_URL</code> (the <code className="rounded bg-[#FAF0E6] px-1">script.google.com/macros/s/.../exec</code> URL) and <code className="rounded bg-[#FAF0E6] px-1">DRIVE_WEBHOOK_SECRET</code> (your matching secret phrase).
+                          </li>
+                        </ol>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
+                              setCopiedScript(true);
+                              window.setTimeout(() => setCopiedScript(false), 2500);
+                            } catch {
+                              setDriveNote('Could not copy automatically — please copy from src/utils/driveBridge.ts.');
+                            }
+                          }}
+                          className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3 py-1.5 font-sans text-[11px] font-semibold text-white hover:scale-[1.01]"
+                        >
+                          {copiedScript ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                              <span>Apps Script Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                              <span>Copy Apps Script Code</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
                 {driveConnected &&
                   driveAccountEmail &&
                   driveAccountEmail.toLowerCase() !== PREFERRED_DRIVE_EMAIL.toLowerCase() && (
@@ -911,7 +1072,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                   </p>
                 )}
 
-                {driveConnected && (
+                {!driveBridgeConfigured && driveConnected && (
                   <label className="mt-2.5 flex cursor-pointer items-center gap-2 rounded-xl border border-[#D8B48A]/55 bg-white/85 px-3 py-2 text-[11px] text-[#5D4247]">
                     <input
                       type="checkbox"
@@ -925,6 +1086,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                   </label>
                 )}
 
+                {!driveBridgeConfigured && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   {!driveConnected ? (
                     <button
@@ -1062,6 +1224,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                     </>
                   )}
                 </div>
+                )}
                 {(isSafeDriveViewUrl(driveFolderUrl) || isSafeDriveViewUrl(sharedAlbumUrl)) && (() => {
                   const activeDriveLink = isSafeDriveViewUrl(driveFolderUrl)
                     ? driveFolderUrl
@@ -1104,9 +1267,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                     </div>
                   );
                 })()}
-                {(driveBackupStatus || driveNote) && (
+                {(driveNote || driveBackupStatus) && (
                   <p role="status" aria-live="polite" className="mt-1.5 font-sans text-[11px] font-medium text-[#7A1C38]">
-                    {driveBackupStatus || driveNote}
+                    {driveNote || driveBackupStatus}
                   </p>
                 )}
               </div>

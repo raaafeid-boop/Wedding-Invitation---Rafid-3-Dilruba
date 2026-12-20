@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { User } from 'firebase/auth';
 import {
   Camera,
@@ -13,7 +14,6 @@ import {
   QrCode,
   Share2,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -31,6 +31,7 @@ import {
 } from '../utils/photoCompression';
 import { isSafeDriveViewUrl } from '../utils/googleDrive';
 import { PhotoWallQrModal } from './PhotoWallQrModal';
+import { PhotoEditorModal } from './PhotoEditorModal';
 
 export interface ReceptionPhotoItem {
   id: string;
@@ -50,6 +51,7 @@ export interface ReceptionPhotoItem {
 interface ReceptionPhotoWallProps {
   isInteractive: boolean;
   sharedAlbumUrl: string;
+  driveBridgeConfigured?: boolean;
   user: User | null;
   defaultGuestName?: string;
   photos: ReceptionPhotoItem[];
@@ -370,6 +372,7 @@ function formatPhotoTime(ms: number): string {
 export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   isInteractive,
   sharedAlbumUrl,
+  driveBridgeConfigured = false,
   user,
   defaultGuestName = '',
   photos,
@@ -451,28 +454,41 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewUrl, lightboxPhotoId]);
 
-  const [toastHasDriveLink, setToastHasDriveLink] = useState(false);
+  useEffect(() => {
+    if (!lightboxPhotoId && !confirmDriveDeletePhoto) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lightboxPhotoId, confirmDriveDeletePhoto]);
 
-  const showToast = (msg: string, withDriveLink = false) => {
+  const [toastHasDriveLink, setToastHasDriveLink] = useState(false);
+  const [toastIsError, setToastIsError] = useState(false);
+
+  const showToast = (msg: string, withDriveLink = false, isError = false) => {
     setGalleryToast(msg);
     setToastHasDriveLink(withDriveLink);
+    setToastIsError(isError);
+    const duration = isError ? 9000 : withDriveLink ? 5200 : 3200;
     window.setTimeout(() => {
       setGalleryToast((prev) => {
         if (prev === msg) {
           setToastHasDriveLink(false);
+          setToastIsError(false);
           return null;
         }
         return prev;
       });
-    }, withDriveLink ? 5200 : 3200);
+    }, duration);
   };
 
-  const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const [isDragOverWall, setIsDragOverWall] = useState(false);
 
-    if (!file.type.startsWith('image/')) {
+  const openPhotoFile = (file: File) => {
+    const lowerName = (file.name || '').toLowerCase();
+    const hasImageExt = /\.(jpe?g|png|webp|heic|heif|gif|avif)$/.test(lowerName);
+    if (!file.type.startsWith('image/') && !hasImageExt) {
       setSelectionError('Please choose an image file.');
       return;
     }
@@ -490,6 +506,13 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     setPreviewUrl(nextUrl);
   };
 
+  const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    openPhotoFile(file);
+  };
+
   const handleCloseComposer = () => {
     if (uploading) return;
     selectedFileRef.current = null;
@@ -499,7 +522,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     setNameError(false);
   };
 
-  const handlePostToGallery = async () => {
+  const handlePostToGallery = async (editedBlob: Blob | null = null, edited = false) => {
     if (!previewUrl || uploading) return;
     setFeedback(null);
     setNameError(false);
@@ -536,14 +559,26 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     }
 
     setUploading(true);
+    let tempEditedUrl: string | null = null;
     try {
-      const compressed = await compressPhotoForGallery(previewUrl);
-      const originalFile = selectedFileRef.current;
+      let sourceForGallery = previewUrl;
+      let fileForDrive: File | null = selectedFileRef.current;
+
+      if (edited && editedBlob) {
+        tempEditedUrl = URL.createObjectURL(editedBlob);
+        sourceForGallery = tempEditedUrl;
+        const baseName = (selectedFileRef.current?.name || 'reception-photo').replace(/\.[^.]+$/, '');
+        fileForDrive = new File([editedBlob], `${baseName}-edited.jpg`, {
+          type: 'image/jpeg',
+        });
+      }
+
+      const compressed = await compressPhotoForGallery(sourceForGallery);
       const result = await onUploadPhoto({
         imageData: compressed,
         caption: caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH),
         uploaderName: finalName,
-        originalFile,
+        originalFile: fileForDrive,
       });
       selectedFileRef.current = null;
       setSelectedFileSizeMb(null);
@@ -551,14 +586,30 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
       setCaption('');
       setPreviewUrl(null);
       setFeedback(null);
-      if (result && result.uploadedOriginalToDrive) {
-        showToast('Full-quality original saved to Google Drive & preview posted!', true);
+      if (result && result.driveError) {
+        showToast(
+          `Photo posted on wall, but Drive upload failed: ${result.driveError}`,
+          false,
+          true
+        );
+      } else if (result && result.uploadedOriginalToDrive) {
+        showToast(
+          edited
+            ? 'Edited photo saved to Google Drive & posted live!'
+            : 'Full-quality photo saved to Google Drive & posted!',
+          true
+        );
+      } else if (result && result.driveViewUrl) {
+        showToast('Photo saved to Google Drive & posted on the wall!', true);
       } else {
         showToast('Your photo is live on the Reception Photo Wall!', Boolean(safeAlbumUrl));
       }
     } catch {
       setFeedback('Could not upload photo right now. Please try JPG or PNG, or try again.');
     } finally {
+      if (tempEditedUrl) {
+        URL.revokeObjectURL(tempEditedUrl);
+      }
       setUploading(false);
     }
   };
@@ -714,7 +765,28 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   return (
     <div
       id="photo-wall"
-      className="relative mt-8 scroll-mt-16 border-t border-[#D8B48A]/40 pt-7 text-center"
+      onDragOver={(e) => {
+        if (!isInteractive) return;
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setIsDragOverWall(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDragOverWall(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!isInteractive) return;
+        e.preventDefault();
+        setIsDragOverWall(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) openPhotoFile(file);
+      }}
+      className={`relative mt-8 scroll-mt-16 rounded-2xl border-t border-[#D8B48A]/40 pt-7 text-center transition-colors ${
+        isDragOverWall ? 'bg-[#FFF3E8]/90 outline-2 outline-dashed outline-[#A6264B]/60' : ''
+      }`}
     >
       <div className="flex items-center justify-center gap-2 text-[#A6264B]" aria-hidden="true">
         <Camera className="h-4 w-4" />
@@ -859,12 +931,20 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
 
       {galleryToast && (
         <div
-          role="status"
-          aria-live="polite"
-          className="mx-auto mt-3 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-[#D8B48A]/70 bg-[#FFF9F0] px-4 py-1.5 font-sans text-xs font-medium text-[#7A1C38]"
+          role={toastIsError ? 'alert' : 'status'}
+          aria-live={toastIsError ? 'assertive' : 'polite'}
+          className={`mx-auto mt-3 inline-flex max-w-lg flex-wrap items-center justify-center gap-2 rounded-2xl border px-4 py-2 font-sans text-xs font-medium ${
+            toastIsError
+              ? 'border-[#B92D49]/55 bg-[#FFF5F7] text-[#8B1E3F]'
+              : 'border-[#D8B48A]/70 bg-[#FFF9F0] text-[#7A1C38]'
+          }`}
         >
-          <Heart className="h-3.5 w-3.5 shrink-0 fill-[#A6264B] text-[#A6264B]" aria-hidden="true" />
-          <span>{galleryToast}</span>
+          {toastIsError ? (
+            <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#B92D49]" aria-hidden="true" />
+          ) : (
+            <Heart className="h-3.5 w-3.5 shrink-0 fill-[#A6264B] text-[#A6264B]" aria-hidden="true" />
+          )}
+          <span className="break-words">{galleryToast}</span>
           {toastHasDriveLink && safeAlbumUrl && isSignedIn && (
             <a
               href={safeAlbumUrl}
@@ -981,195 +1061,36 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         )}
       </div>
 
-      {/* Polaroid Composer Modal (Post Live + Save/Share Locally) */}
+      {/* Responsive Full-Viewport Photo Editor & Upload Studio (portaled to body) */}
       {previewUrl && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Preview and post reception photo"
-          onClick={handleCloseComposer}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#23101C]/72 p-4 backdrop-blur-xs select-none"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-h-[92svh] w-full max-w-md overflow-y-auto rounded-3xl border border-[#D8B48A]/80 bg-gradient-to-b from-[#FFFDF9] via-[#FDF5ED] to-[#F8E7DF] p-5 sm:p-6 text-center shadow-[0_28px_70px_-14px_rgba(32,10,20,0.62)]"
-          >
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={handleCloseComposer}
-              aria-label="Close photo preview"
-              className="absolute right-3.5 top-3.5 z-10 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-[#D8B48A]/65 bg-white/95 text-[#7A1C38] shadow-xs transition-colors hover:bg-white disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[#8B1E3F]"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-
-            <p className="font-sans text-xs font-semibold tracking-[0.12em] text-[#A6264B]">
-              Share to Reception Photo Wall
-            </p>
-
-            {/* Polaroid Preview Card */}
-            <div className="mx-auto mt-3 rounded-2xl border border-[#D8B48A]/70 bg-[#FFFDF9] p-3 pb-4 shadow-[0_14px_32px_-14px_rgba(122,28,56,0.28)]">
-              <div className="relative aspect-[4/4.2] w-full overflow-hidden rounded-xl border border-[#D8B48A]/50 bg-[#2A1424]">
-                <img
-                  src={previewUrl}
-                  alt="Your reception night photo preview"
-                  className="h-full w-full object-cover"
-                />
-              </div>
-
-              <div className="mt-3 grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2 font-serif text-2xl sm:text-[1.75rem] italic font-semibold leading-tight text-[#7A1C38]">
-                <span className="text-right tracking-[0.14em] mr-[-0.12em]">
-                  Rafid
-                </span>
-                <span className="inline-flex items-center justify-center pt-0.5">
-                  <Heart
-                    className="h-4 w-4 fill-[#A6264B] text-[#A6264B]"
-                    aria-hidden="true"
-                  />
-                </span>
-                <span className="text-left tracking-[0.02em]">
-                  Dilruba
-                </span>
-              </div>
-
-              {caption.trim() && (
-                <p className="mt-1.5 font-serif text-base italic font-medium text-[#5E1128] break-words">
-                  &ldquo;{caption.trim()}&rdquo;
-                </p>
-              )}
-              {guestName.trim() && (
-                <p className="mt-1 font-sans text-[11px] font-medium text-[#8C5B62]">
-                  Captured by {guestName.trim()}
-                </p>
-              )}
-            </div>
-
-            {/* Editable Caption & Name */}
-            <div className="mt-4 space-y-2.5 text-left">
-              <div>
-                <label
-                  htmlFor="photo-wall-caption"
-                  className="block font-sans text-[11px] font-medium text-[#692238]"
-                >
-                  Caption (optional)
-                </label>
-                <input
-                  id="photo-wall-caption"
-                  type="text"
-                  maxLength={RECEPTION_PHOTO_MAX_CAPTION_LENGTH}
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="A favorite moment from tonight..."
-                  className="mt-1 w-full select-text rounded-xl border border-[#D8B48A]/65 bg-white px-3 py-2 font-sans text-xs sm:text-sm text-[#4E3439] placeholder:text-[#9C7D83] focus:border-[#A6264B] focus:outline-none focus:ring-2 focus:ring-[#A6264B]/20"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="photo-wall-guest"
-                  className="block font-sans text-[11px] font-medium text-[#692238]"
-                >
-                  Your name
-                </label>
-                <input
-                  id="photo-wall-guest"
-                  type="text"
-                  maxLength={RECEPTION_PHOTO_MAX_NAME_LENGTH}
-                  value={guestName}
-                  onChange={(e) => {
-                    setGuestName(e.target.value);
-                    setNameError(false);
-                  }}
-                  placeholder="e.g. Nadia & Tariq"
-                  className="mt-1 w-full select-text rounded-xl border border-[#D8B48A]/65 bg-white px-3 py-2 font-sans text-xs sm:text-sm text-[#4E3439] placeholder:text-[#9C7D83] focus:border-[#A6264B] focus:outline-none focus:ring-2 focus:ring-[#A6264B]/20"
-                />
-                {nameError && (
-                  <p className="mt-1 font-sans text-[11px] font-medium text-[#A6264B]">
-                    Please enter your name before posting.
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Primary Upload Button (Seamless 1-tap sign-in + post for guests!) */}
-            <button
-              type="button"
-              disabled={uploading || exporting}
-              onClick={() => void handlePostToGallery()}
-              className="mt-4 inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2.5 font-sans text-xs sm:text-sm font-semibold text-white shadow-[0_10px_22px_-8px_rgba(139,30,63,0.5)] transition-transform hover:scale-[1.01] active:scale-95 disabled:cursor-wait disabled:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
-            >
-              <Upload className="h-4 w-4 text-[#FFE8B0]" aria-hidden="true" />
-              <span>
-                {uploading
-                  ? 'Posting photo...'
-                  : user?.emailVerified
-                  ? 'Post to Public Photo Wall'
-                  : 'Sign in with Google & Post'}
-              </span>
-            </button>
-            <p className="mt-1.5 font-sans text-[11px] leading-snug text-[#6B4C52]">
-              {isAdmin
-                ? `Website shows a fast compressed preview${
-                    selectedFileSizeMb ? ` · original (${selectedFileSizeMb} MB) uploads full quality when Drive is connected.` : ' · full original goes straight to Drive when connected.'
-                  }`
-                : 'A fast compressed preview appears live on the gallery wall.'}
-              {safeAlbumUrl && isSignedIn && (
-                <>
-                  {' '}
-                  <a
-                    href={safeAlbumUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-[#7A1C38] underline decoration-[#D8B48A] underline-offset-2 hover:text-[#A6264B]"
-                  >
-                    Open Google Drive
-                  </a>
-                </>
-              )}
-            </p>
-
-            {/* Secondary Keepsake Download & Share */}
-            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                disabled={exporting || uploading}
-                onClick={() => void handleDownloadFramed(previewUrl, caption, guestName)}
-                className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-3 py-2 font-sans text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] disabled:opacity-60 whitespace-nowrap"
-              >
-                <Download className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-                <span>{exporting ? 'Framing...' : 'Save Framed'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={exporting || uploading}
-                onClick={() => void handleShareFramed(previewUrl, caption, guestName)}
-                className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-3.5 py-2 font-sans text-xs font-medium text-[#7A1C38] shadow-2xs transition-colors hover:bg-[#FAF0E6] disabled:opacity-60 whitespace-nowrap"
-              >
-                <Share2 className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-                <span>Share</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => uploadInputRef.current?.click()}
-              className="mt-2.5 cursor-pointer font-sans text-xs font-medium text-[#7A1C38] underline decoration-[#D8B48A] underline-offset-4 hover:text-[#A6264B]"
-            >
-              Choose another photo
-            </button>
-
-            {feedback && (
-              <p role="status" aria-live="polite" className="mt-2 font-sans text-xs font-medium text-[#7A1C38]">
-                {feedback}
-              </p>
-            )}
-          </div>
-        </div>
+        <PhotoEditorModal
+          sourceUrl={previewUrl}
+          originalFileSizeMb={selectedFileSizeMb}
+          caption={caption}
+          onCaptionChange={setCaption}
+          guestName={guestName}
+          onGuestNameChange={(val) => {
+            setGuestName(val);
+            setNameError(false);
+          }}
+          nameError={nameError}
+          isSignedIn={isSignedIn}
+          driveBridgeConfigured={Boolean(driveBridgeConfigured)}
+          safeAlbumUrl={safeAlbumUrl}
+          uploading={uploading}
+          exporting={exporting}
+          feedback={feedback}
+          onClose={handleCloseComposer}
+          onChooseAnother={() => uploadInputRef.current?.click()}
+          onPost={handlePostToGallery}
+          onSaveFramed={(src) => handleDownloadFramed(src, caption, guestName)}
+          onShareFramed={(src) => handleShareFramed(src, caption, guestName)}
+        />
       )}
 
-      {/* Full-Size Gallery Lightbox Modal */}
-      {activeLightboxPhoto && (
+      {/* Full-Size Gallery Lightbox Modal (portaled to body so it always centers in viewport) */}
+      {activeLightboxPhoto &&
+        createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -1179,7 +1100,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
             setRequestFormOpen(false);
             setDeleteReason('');
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#180A14]/82 p-4 backdrop-blur-sm select-none"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-[#180A14]/82 p-4 backdrop-blur-sm select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1415,17 +1336,19 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                 </div>
               )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Explicit Admin Confirmation Modal for Deleting a Google Drive-Linked Photo */}
-      {confirmDriveDeletePhoto && (
+      {confirmDriveDeletePhoto &&
+        createPortal(
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Confirm removing photo from wall and Google Drive"
           onClick={() => setConfirmDriveDeletePhoto(null)}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#180A14]/78 p-4 backdrop-blur-xs select-none"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-[#180A14]/78 p-4 backdrop-blur-xs select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1466,7 +1389,8 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Offline QR Code & Printable Table Card Modal */}

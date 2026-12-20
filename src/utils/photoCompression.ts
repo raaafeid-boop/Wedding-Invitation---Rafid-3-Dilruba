@@ -89,3 +89,41 @@ export async function compressPhotoForGallery(sourceUrl: string): Promise<string
 
   throw new Error('Photo is too large to compress for upload');
 }
+
+/**
+ * Produces a crisp high-resolution JPEG blob (up to 2048px) for Google Drive
+ * backup when a raw original file exceeds upload proxy or Apps Script limits.
+ */
+export async function compressPhotoHighQualityBlob(file: Blob): Promise<Blob> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(objectUrl);
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) {
+      throw new Error('Invalid image dimensions');
+    }
+    const maxDim = 2048;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88)
+    );
+    if (!blob || blob.size < 100) {
+      throw new Error('Could not encode high-resolution JPEG.');
+    }
+    return blob;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}

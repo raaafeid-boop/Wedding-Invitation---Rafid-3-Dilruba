@@ -58,7 +58,10 @@ import { WeatherLayer } from './components/WeatherLayer';
 import { WeddingAnnouncement } from './components/WeddingAnnouncement';
 import { WeddingStringLights } from './components/WeddingStringLights';
 import { type SentBlessingReceipt } from './utils/lanternThemes';
-import { isSafeStoredPhotoData } from './utils/photoCompression';
+import {
+  compressPhotoHighQualityBlob,
+  isSafeStoredPhotoData,
+} from './utils/photoCompression';
 import {
   dataUrlToBlob,
   deleteGoogleDriveFile,
@@ -70,6 +73,13 @@ import {
   makeDriveItemPublicReadable,
   uploadPhotoToGoogleDrive,
 } from './utils/googleDrive';
+import {
+  deleteFileViaDriveBridge,
+  fetchDriveBridgeStatus,
+  listDriveBridgeLinks,
+  testDriveBridgeInfo,
+  uploadPhotoViaDriveBridge,
+} from './utils/driveBridge';
 import {
   ADMIN_EMAIL,
   auth,
@@ -285,7 +295,10 @@ export default function App() {
     () => getGoogleDriveSessionMetadata().folderUrl ?? ''
   );
   const [driveBackupStatus, setDriveBackupStatus] = useState<string | null>(null);
+  const [driveBridgeConfigured, setDriveBridgeConfigured] = useState(false);
   const [driveAutoSync, setDriveAutoSync] = useState(true);
+  const driveBridgeInitCheckedRef = useRef(false);
+  const driveBridgeLinkSyncInFlightRef = useRef(false);
   const driveSyncInFlightIdsRef = useRef<Set<string>>(new Set());
   const driveSyncFailedIdsRef = useRef<Set<string>>(new Set());
   const driveFolderCacheRef = useRef<{ folderId: string; folderUrl: string } | null>(
@@ -1050,7 +1063,18 @@ export default function App() {
     [soundEnabled]
   );
 
-  // Keep React state synced with the in-memory Google Drive access token
+  // Check whether the permanent 24/7 Google Apps Script Drive bridge is configured on the server
+  useEffect(() => {
+    let active = true;
+    void fetchDriveBridgeStatus().then((status) => {
+      if (active) setDriveBridgeConfigured(status.configured);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Keep React state synced with the in-memory/tab Google Drive access token
   useEffect(() => {
     setDriveConnected(isGoogleDriveConnected());
     return subscribeGoogleDriveConnection((connected) => {
@@ -1933,6 +1957,145 @@ export default function App() {
     if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
       throw new Error('Only the host admin can save photos to Google Drive.');
     }
+
+    if (driveBridgeConfigured) {
+      setDriveBackupStatus('Checking Google Drive folder for existing links...');
+      try {
+        const snapshot = await getDocs(
+          query(collection(db, 'photos'), orderBy('createdAt', 'desc'), limit(100))
+        );
+        const unlinkedDocs = snapshot.docs.filter((docSnap) => {
+          const data = docSnap.data() as { driveFileId?: unknown; imageData?: unknown };
+          return (
+            !isSafeDriveFileId(data.driveFileId) &&
+            typeof data.imageData === 'string' &&
+            isSafeStoredPhotoData(data.imageData)
+          );
+        });
+
+        if (unlinkedDocs.length === 0) {
+          const doneMsg = 'All gallery photos are already uploaded in Google Drive.';
+          setDriveBackupStatus(doneMsg);
+          return doneMsg;
+        }
+
+        const unlinkedIds = unlinkedDocs.map((d) => d.id);
+        const linkedMap = new Map<string, { fileId: string; webViewLink: string }>();
+        try {
+          const listed = await listDriveBridgeLinks(currentUser, unlinkedIds);
+          if (listed.folderUrl) {
+            setDriveFolderUrl(listed.folderUrl);
+            if (sharedAlbumUrl.trim() !== listed.folderUrl.trim()) {
+              try {
+                await setDoc(doc(db, 'settings', 'photoWall'), {
+                  albumUrl: listed.folderUrl.trim(),
+                  updatedBy: currentUser.uid,
+                  updatedAt: serverTimestamp(),
+                });
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+          for (const item of listed.items) {
+            linkedMap.set(item.photoId, {
+              fileId: item.fileId,
+              webViewLink: item.webViewLink,
+            });
+          }
+        } catch (listErr) {
+          const msg =
+            listErr instanceof Error && listErr.message
+              ? listErr.message
+              : 'Could not reach Google Drive bridge.';
+          setDriveBackupStatus(`Drive check failed: ${msg}`);
+          throw new Error(msg);
+        }
+
+        let linkedCount = 0;
+        let uploadedCount = 0;
+        let failedCount = 0;
+        let lastErrorMsg = '';
+
+        for (let i = 0; i < unlinkedDocs.length; i++) {
+          const docSnap = unlinkedDocs[i];
+          const existing = linkedMap.get(docSnap.id);
+          if (existing) {
+            try {
+              await updateDoc(doc(db, 'photos', docSnap.id), {
+                driveFileId: existing.fileId,
+                driveViewUrl: existing.webViewLink,
+              });
+              linkedCount++;
+            } catch {
+              failedCount++;
+            }
+            continue;
+          }
+
+          if (driveSyncInFlightIdsRef.current.has(docSnap.id)) continue;
+          driveSyncInFlightIdsRef.current.add(docSnap.id);
+          try {
+            const data = docSnap.data() as {
+              imageData: string;
+              caption?: string;
+              uploaderName?: string;
+            };
+            setDriveBackupStatus(
+              `Uploading photo ${i + 1} of ${unlinkedDocs.length} to Google Drive...`
+            );
+            const blob = dataUrlToBlob(data.imageData);
+            const uploaded = await uploadPhotoViaDriveBridge(currentUser, blob, {
+              photoId: docSnap.id,
+              uploaderName: typeof data.uploaderName === 'string' ? data.uploaderName : 'Guest',
+              caption: typeof data.caption === 'string' ? data.caption : '',
+              quality: 'preview',
+            });
+            if (uploaded.folderUrl) {
+              setDriveFolderUrl(uploaded.folderUrl);
+            }
+            await updateDoc(doc(db, 'photos', docSnap.id), {
+              driveFileId: uploaded.fileId,
+              driveViewUrl: uploaded.webViewLink,
+            });
+            uploadedCount++;
+          } catch (itemErr) {
+            failedCount++;
+            lastErrorMsg =
+              itemErr instanceof Error && itemErr.message
+                ? itemErr.message
+                : 'Upload failed.';
+          } finally {
+            driveSyncInFlightIdsRef.current.delete(docSnap.id);
+          }
+        }
+
+        const parts: string[] = [];
+        if (uploadedCount > 0) {
+          parts.push(`Uploaded ${uploadedCount} photo${uploadedCount === 1 ? '' : 's'} to Google Drive`);
+        }
+        if (linkedCount > 0) {
+          parts.push(`linked ${linkedCount} existing`);
+        }
+        if (failedCount > 0) {
+          parts.push(`${failedCount} failed: ${lastErrorMsg}`);
+        }
+        const summary =
+          parts.length > 0
+            ? `${parts.join(' · ')}.`
+            : 'All gallery photos are already synced with Google Drive.';
+        setDriveBackupStatus(summary);
+        return summary;
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not upload photos to Google Drive.';
+        setDriveBackupStatus(msg);
+        throw new Error(msg);
+      }
+    }
+
     let token = getGoogleDriveAccessToken();
     if (!token) {
       const connected = await connectGoogleDrive();
@@ -2054,13 +2217,137 @@ export default function App() {
       }
       throw new Error(msg);
     }
-  }, [driveAccountEmail, sharedAlbumUrl]);
+  }, [driveAccountEmail, sharedAlbumUrl, driveBridgeConfigured]);
 
-  // Automatically save any newly uploaded guest photo into the connected dedicated Drive folder
-  // while the host admin keeps this tab open during the reception.
+  const handleTestDriveBridge = useCallback(async (): Promise<string> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
+      throw new Error('Only the host admin can test the permanent Drive bridge.');
+    }
+    const info = await testDriveBridgeInfo(currentUser);
+    if (info.accountEmail) {
+      setDriveAccountEmail(info.accountEmail);
+    }
+    if (info.folderUrl) {
+      setDriveFolderUrl(info.folderUrl);
+      if (sharedAlbumUrl.trim() !== info.folderUrl.trim()) {
+        try {
+          await setDoc(doc(db, 'settings', 'photoWall'), {
+            albumUrl: info.folderUrl.trim(),
+            updatedBy: currentUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Leave existing link intact if Firestore write fails
+        }
+      }
+    }
+    const acct = info.accountEmail || PREFERRED_DRIVE_EMAIL;
+    const msg = `Permanent 24/7 Drive bridge active (${acct}).`;
+    setDriveBackupStatus(msg);
+    return msg;
+  }, [sharedAlbumUrl]);
+
+  const handleSyncDriveBridgeLinks = useCallback(async (): Promise<string> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || currentUser.email !== ADMIN_EMAIL) {
+      throw new Error('Only the host admin can sync Drive photo links.');
+    }
+    const snapshot = await getDocs(
+      query(collection(db, 'photos'), orderBy('createdAt', 'desc'), limit(100))
+    );
+    const unlinkedIds = snapshot.docs
+      .filter((docSnap) => {
+        const data = docSnap.data() as { driveFileId?: unknown };
+        return !isSafeDriveFileId(data.driveFileId);
+      })
+      .map((docSnap) => docSnap.id);
+
+    const { items, folderUrl } = await listDriveBridgeLinks(currentUser, unlinkedIds);
+    if (folderUrl) {
+      setDriveFolderUrl(folderUrl);
+      if (sharedAlbumUrl.trim() !== folderUrl.trim()) {
+        try {
+          await setDoc(doc(db, 'settings', 'photoWall'), {
+            albumUrl: folderUrl.trim(),
+            updatedBy: currentUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    let linkedCount = 0;
+    for (const item of items) {
+      if (!unlinkedIds.includes(item.photoId)) continue;
+      try {
+        await updateDoc(doc(db, 'photos', item.photoId), {
+          driveFileId: item.fileId,
+          driveViewUrl: item.webViewLink,
+        });
+        linkedCount++;
+      } catch {
+        // Continue linking remaining items
+      }
+    }
+    const summary =
+      linkedCount > 0
+        ? `Linked ${linkedCount} full-quality photo${linkedCount === 1 ? '' : 's'} from Google Drive.`
+        : 'All Drive photo links are already up to date.';
+    setDriveBackupStatus(summary);
+    return summary;
+  }, [sharedAlbumUrl]);
+
+  // Automatically fetch the permanent Drive folder link & link any guest uploads when the admin opens the app
   useEffect(() => {
     const isAdminUser = Boolean(user?.emailVerified && user.email === ADMIN_EMAIL);
-    if (!isAdminUser || !driveConnected || !driveAutoSync || !photosLoaded) return;
+    if (!isAdminUser || !driveBridgeConfigured) return;
+    if (!driveBridgeInitCheckedRef.current) {
+      driveBridgeInitCheckedRef.current = true;
+      void handleTestDriveBridge().catch((err) => {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not reach the Google Drive bridge.';
+        setDriveBackupStatus(`Drive bridge issue: ${msg}`);
+      });
+    }
+    if (!photosLoaded || driveBridgeLinkSyncInFlightRef.current) return;
+    const unlinkedIds = photos
+      .filter((p) => !isSafeDriveFileId(p.driveFileId))
+      .map((p) => p.id);
+    if (unlinkedIds.length === 0) return;
+
+    driveBridgeLinkSyncInFlightRef.current = true;
+    void listDriveBridgeLinks(user!, unlinkedIds)
+      .then(async ({ items, folderUrl }) => {
+        if (folderUrl) {
+          setDriveFolderUrl(folderUrl);
+        }
+        for (const item of items) {
+          try {
+            await updateDoc(doc(db, 'photos', item.photoId), {
+              driveFileId: item.fileId,
+              driveViewUrl: item.webViewLink,
+            });
+          } catch {
+            // Skip individual update error
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        driveBridgeLinkSyncInFlightRef.current = false;
+      });
+  }, [user, driveBridgeConfigured, photosLoaded, photos, handleTestDriveBridge]);
+
+  // Automatically save any newly uploaded guest photo into the connected dedicated Drive folder
+  // while the host admin keeps this tab open during the reception (fallback when permanent bridge is not set).
+  useEffect(() => {
+    const isAdminUser = Boolean(user?.emailVerified && user.email === ADMIN_EMAIL);
+    if (driveBridgeConfigured || !isAdminUser || !driveConnected || !driveAutoSync || !photosLoaded) return;
     const token = getGoogleDriveAccessToken();
     if (!token) return;
 
@@ -2179,8 +2466,10 @@ export default function App() {
       const path = 'photos';
       const photoRef = doc(collection(db, path));
       const driveToken = getGoogleDriveAccessToken();
-      const canUploadOriginal = Boolean(
-        driveToken &&
+      const usePermanentBridge = driveBridgeConfigured;
+      const canUploadOriginalViaOAuth = Boolean(
+        !usePermanentBridge &&
+          driveToken &&
           currentUser.email === ADMIN_EMAIL &&
           payload.originalFile &&
           payload.originalFile.size > 0
@@ -2188,7 +2477,7 @@ export default function App() {
 
       // Lock this photo ID BEFORE writing to Firestore so the auto-sync effect
       // does not race and upload the compressed preview instead of the full original.
-      if (canUploadOriginal) {
+      if (usePermanentBridge || canUploadOriginalViaOAuth) {
         driveSyncInFlightIdsRef.current.add(photoRef.id);
       }
 
@@ -2202,7 +2491,7 @@ export default function App() {
           createdAt: serverTimestamp(),
         });
       } catch (error) {
-        if (canUploadOriginal) {
+        if (usePermanentBridge || canUploadOriginalViaOAuth) {
           driveSyncInFlightIdsRef.current.delete(photoRef.id);
         }
         try {
@@ -2214,7 +2503,111 @@ export default function App() {
         }
       }
 
-      if (!canUploadOriginal || !driveToken || !payload.originalFile) {
+      // Priority 1: Permanent 24/7 Google Apps Script bridge (works for EVERY guest & admin, no reconnect!)
+      if (usePermanentBridge) {
+        try {
+          setDriveBackupStatus('Uploading photo to Google Drive...');
+          const hasOriginal = Boolean(payload.originalFile && payload.originalFile.size > 0);
+          const MAX_DIRECT_ORIGINAL_BYTES = 5 * 1024 * 1024;
+          let uploadBlob: Blob;
+          let uploadQuality: 'original' | 'preview';
+          let uploadName = payload.originalFile?.name;
+
+          if (hasOriginal && payload.originalFile && payload.originalFile.size <= MAX_DIRECT_ORIGINAL_BYTES) {
+            uploadBlob = payload.originalFile;
+            uploadQuality = 'original';
+          } else if (hasOriginal && payload.originalFile) {
+            // Very large phone originals (> 5 MB) often hit upload proxy limits —
+            // save a crisp 2048px JPEG copy automatically so Drive never misses the shot.
+            try {
+              uploadBlob = await compressPhotoHighQualityBlob(payload.originalFile);
+              uploadName = (payload.originalFile.name || 'reception-photo').replace(/\.[^.]+$/, '') + '.jpg';
+              uploadQuality = 'original';
+            } catch {
+              uploadBlob = dataUrlToBlob(payload.imageData);
+              uploadQuality = 'preview';
+            }
+          } else {
+            uploadBlob = dataUrlToBlob(payload.imageData);
+            uploadQuality = 'preview';
+          }
+
+          let uploaded;
+          try {
+            uploaded = await uploadPhotoViaDriveBridge(currentUser, uploadBlob, {
+              photoId: photoRef.id,
+              uploaderName: cleanName,
+              caption: cleanCaption,
+              originalFileName: uploadName,
+              quality: uploadQuality,
+            });
+          } catch (firstErr) {
+            const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+            const isSizeIssue =
+              /413|too large|oversized|payload/i.test(firstMsg) &&
+              uploadQuality === 'original';
+            if (!isSizeIssue) {
+              throw firstErr;
+            }
+            const fallbackBlob = dataUrlToBlob(payload.imageData);
+            uploaded = await uploadPhotoViaDriveBridge(currentUser, fallbackBlob, {
+              photoId: photoRef.id,
+              uploaderName: cleanName,
+              caption: cleanCaption,
+              quality: 'preview',
+            });
+            uploadQuality = 'preview';
+          }
+
+          if (uploaded.folderUrl) {
+            setDriveFolderUrl(uploaded.folderUrl);
+            if (
+              currentUser.email === ADMIN_EMAIL &&
+              sharedAlbumUrl.trim() !== uploaded.folderUrl.trim()
+            ) {
+              try {
+                await setDoc(doc(db, 'settings', 'photoWall'), {
+                  albumUrl: uploaded.folderUrl.trim(),
+                  updatedBy: currentUser.uid,
+                  updatedAt: serverTimestamp(),
+                });
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+          if (currentUser.email === ADMIN_EMAIL) {
+            await updateDoc(photoRef, {
+              driveFileId: uploaded.fileId,
+              driveViewUrl: uploaded.webViewLink,
+            });
+          }
+          setDriveBackupStatus(
+            uploadQuality === 'original'
+              ? 'Full-quality photo uploaded to public Google Drive folder.'
+              : 'Photo uploaded to public Google Drive folder.'
+          );
+          return {
+            uploadedOriginalToDrive: uploadQuality === 'original',
+            driveViewUrl: uploaded.webViewLink,
+          };
+        } catch (bridgeErr) {
+          const msg =
+            bridgeErr instanceof Error && bridgeErr.message
+              ? bridgeErr.message
+              : 'Could not upload photo to Google Drive.';
+          setDriveBackupStatus(`Drive upload failed: ${msg}`);
+          return {
+            uploadedOriginalToDrive: false,
+            driveError: msg,
+          };
+        } finally {
+          driveSyncInFlightIdsRef.current.delete(photoRef.id);
+        }
+      }
+
+      // Priority 2: Admin browser OAuth fallback when permanent bridge is not yet configured
+      if (!canUploadOriginalViaOAuth || !driveToken || !payload.originalFile) {
         return { uploadedOriginalToDrive: false };
       }
 
@@ -2266,7 +2659,7 @@ export default function App() {
         driveSyncInFlightIdsRef.current.delete(photoRef.id);
       }
     },
-    []
+    [driveBridgeConfigured, sharedAlbumUrl]
   );
 
   const handleReactPhoto = useCallback(async (photoId: string) => {
@@ -2320,12 +2713,17 @@ export default function App() {
         const target = photos.find((p) => p.id === photoId);
         if (target?.driveFileId) {
           try {
-            let token = getGoogleDriveAccessToken();
-            if (!token) {
-              const connected = await connectGoogleDrive();
-              token = connected.accessToken;
+            let outcome: 'deleted' | 'unavailable';
+            if (driveBridgeConfigured) {
+              outcome = await deleteFileViaDriveBridge(currentUser, target.driveFileId);
+            } else {
+              let token = getGoogleDriveAccessToken();
+              if (!token) {
+                const connected = await connectGoogleDrive();
+                token = connected.accessToken;
+              }
+              outcome = await deleteGoogleDriveFile(token, target.driveFileId);
             }
-            const outcome = await deleteGoogleDriveFile(token, target.driveFileId);
             driveNote =
               outcome === 'deleted'
                 ? 'Photo removed from Photo Wall & Google Drive.'
@@ -2351,7 +2749,7 @@ export default function App() {
       }
       return driveNote;
     },
-    [photos]
+    [photos, driveBridgeConfigured]
   );
 
   const handleRequestDeletePhoto = useCallback(async (photoId: string, reason: string) => {
@@ -2954,10 +3352,20 @@ export default function App() {
     };
   }, [showAnnouncementSlot, announcementInteractive, scrollToBlessingsRequest]);
 
-  // Direct QR deep-link: #photo-wall jumps guests right to the live Reception Photo Wall
+  // Direct QR deep-link: #photo-wall jumps guests right past Part 1 to the live Reception Photo Wall
   useEffect(() => {
+    const shouldJumpToPhotos = () => {
+      const hash = window.location.hash.toLowerCase();
+      if (hash === '#photo-wall' || hash === '#photos') return true;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        return params.get('goto')?.toLowerCase() === 'photo-wall';
+      } catch {
+        return false;
+      }
+    };
     const jumpIfPhotoWallHash = () => {
-      if (window.location.hash !== '#photo-wall') return;
+      if (!shouldJumpToPhotos()) return;
       pendingScrollToPhotoWallRef.current = true;
       directToPart2MessagesRef.current({ scrollToBlessings: false, playChime: false });
       setScrollToPhotoWallRequest((n) => n + 1);
@@ -2982,7 +3390,7 @@ export default function App() {
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
-        }, 160);
+        }, 220);
       });
     });
     return () => {
@@ -4734,6 +5142,7 @@ export default function App() {
                   onDismissDeleteRequest={handleDismissDeleteRequest}
                   onSignInForPhoto={handleSignInForPhoto}
                   driveConnected={driveConnected}
+                  driveBridgeConfigured={driveBridgeConfigured}
                   driveAccountEmail={driveAccountEmail}
                   driveFolderUrl={driveFolderUrl}
                   driveBackupStatus={driveBackupStatus}
@@ -4742,6 +5151,8 @@ export default function App() {
                   onConnectDrive={handleConnectGoogleDrive}
                   onDisconnectDrive={handleDisconnectGoogleDrive}
                   onBackupPhotosToDrive={handleBackupPhotosToDrive}
+                  onTestDriveBridge={handleTestDriveBridge}
+                  onSyncDriveBridgeLinks={handleSyncDriveBridgeLinks}
                 />
               </div>
             )}
