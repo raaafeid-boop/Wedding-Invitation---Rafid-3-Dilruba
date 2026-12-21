@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { User } from 'firebase/auth';
 import {
+  BookOpen,
   Camera,
   Check,
   Clock,
@@ -10,6 +11,7 @@ import {
   ExternalLink,
   HardDrive,
   Heart,
+  ImageDown,
   ImagePlus,
   QrCode,
   Share2,
@@ -32,6 +34,8 @@ import {
 import { isSafeDriveViewUrl } from '../utils/googleDrive';
 import { PhotoWallQrModal } from './PhotoWallQrModal';
 import { PhotoEditorModal } from './PhotoEditorModal';
+import { FullAlbumModal } from './FullAlbumModal';
+import type { AlbumMomentId, PhotoAiMetadata } from '../utils/albumCurator';
 
 export interface ReceptionPhotoItem {
   id: string;
@@ -46,6 +50,10 @@ export interface ReceptionPhotoItem {
   deleteRequestReason?: string;
   driveFileId?: string;
   driveViewUrl?: string;
+  aiMoment?: AlbumMomentId;
+  aiTitle?: string;
+  aiMood?: string;
+  aiDescription?: string;
 }
 
 interface ReceptionPhotoWallProps {
@@ -62,6 +70,7 @@ interface ReceptionPhotoWallProps {
     imageData: string;
     caption: string;
     uploaderName: string;
+    moment?: AlbumMomentId | null;
     originalFile?: File | null;
   }) => Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string } | void>;
   onReactPhoto: (photoId: string) => Promise<void>;
@@ -71,6 +80,7 @@ interface ReceptionPhotoWallProps {
   ) => Promise<string | void>;
   onRequestDeletePhoto: (photoId: string, reason: string) => Promise<void>;
   onDismissDeleteRequest: (photoId: string) => Promise<void>;
+  onSavePhotoAiMeta?: (photoId: string, meta: PhotoAiMetadata) => Promise<void>;
   onSignIn: () => Promise<User | null>;
 }
 
@@ -223,8 +233,51 @@ async function renderFramedPhotoPngBlob(
     throw new Error('Invalid image dimensions');
   }
 
+  const srcRatio = srcW / srcH;
   const width = 1080;
-  const height = 1350;
+  const sidePad = 82;
+  const topPad = 82;
+  const maxPhotoW = width - sidePad * 2; // 916px
+  const maxPhotoH = 1900; // stays comfortably under mobile canvas limits
+
+  // Preserve the photo's EXACT natural aspect ratio inside the keepsake frame — zero cropping!
+  let photoW = maxPhotoW;
+  let photoH = Math.round(photoW / srcRatio);
+  if (photoH > maxPhotoH) {
+    photoH = maxPhotoH;
+    photoW = Math.round(photoH * srcRatio);
+  }
+  const photoX = Math.round((width - photoW) / 2);
+  const photoY = topPad;
+
+  const cleanCaption = caption.trim();
+  const cleanGuest = guestName.trim();
+
+  // Measure footer dynamically so Polaroid padding stays balanced for landscape, square & portrait
+  const tempCanvas = document.createElement('canvas');
+  const tempCtx = tempCanvas.getContext('2d');
+  let captionLines: string[] = [];
+  if (cleanCaption && tempCtx) {
+    tempCtx.font = 'italic 600 36px "Cormorant Garamond", Georgia, serif';
+    captionLines = wrapLines(tempCtx, `“${cleanCaption}”`, width - 190, 2);
+  }
+
+  const footerTop = photoY + photoH;
+  const titleBaselineY = footerTop + 104;
+  let metaCursorY = titleBaselineY + 52;
+  const captionStartY = metaCursorY;
+  if (captionLines.length > 0) {
+    metaCursorY += captionLines.length * 44 + 10;
+  }
+  const guestY = cleanGuest ? metaCursorY : null;
+  if (cleanGuest) {
+    metaCursorY += 40;
+  }
+  const dividerY = metaCursorY + 18;
+  const dateY = dividerY + 46;
+  const venueY = dateY + 36;
+  const height = venueY + 72;
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -233,11 +286,11 @@ async function renderFramedPhotoPngBlob(
 
   const bg = ctx.createRadialGradient(
     width * 0.5,
-    height * 0.25,
+    height * 0.22,
     80,
     width * 0.5,
     height * 0.5,
-    width * 0.95
+    Math.max(width, height) * 0.85
   );
   bg.addColorStop(0, '#FFFDF9');
   bg.addColorStop(0.6, '#FDF5ED');
@@ -253,11 +306,7 @@ async function renderFramedPhotoPngBlob(
   ctx.lineWidth = 1.5;
   ctx.strokeRect(52, 52, width - 104, height - 104);
 
-  const photoX = 82;
-  const photoY = 82;
-  const photoW = width - 164;
-  const photoH = 858;
-  const photoRadius = 20;
+  const photoRadius = 18;
 
   ctx.save();
   traceRoundedRect(ctx, photoX, photoY, photoW, photoH, photoRadius);
@@ -265,29 +314,8 @@ async function renderFramedPhotoPngBlob(
   ctx.fill();
   ctx.clip();
 
-  const targetRatio = photoW / photoH;
-  const srcRatio = srcW / srcH;
-  let drawW = photoW;
-  let drawH = photoH;
-  let drawX = photoX;
-  let drawY = photoY;
-
-  if (srcRatio > targetRatio) {
-    drawH = photoH;
-    drawW = photoH * srcRatio;
-    drawX = photoX - (drawW - photoW) / 2;
-  } else {
-    drawW = photoW;
-    drawH = photoW / srcRatio;
-    drawY = photoY - (drawH - photoH) / 2;
-  }
-  ctx.drawImage(img, drawX, drawY, drawW, drawH);
-
-  const edgeWash = ctx.createLinearGradient(0, photoY + photoH - 120, 0, photoY + photoH);
-  edgeWash.addColorStop(0, 'rgba(28, 12, 22, 0)');
-  edgeWash.addColorStop(1, 'rgba(28, 12, 22, 0.22)');
-  ctx.fillStyle = edgeWash;
-  ctx.fillRect(photoX, photoY + photoH - 120, photoW, 120);
+  // Exact 1:1 uncropped draw — keeps the original aspect ratio intact
+  ctx.drawImage(img, photoX, photoY, photoW, photoH);
   ctx.restore();
 
   ctx.save();
@@ -305,47 +333,41 @@ async function renderFramedPhotoPngBlob(
   const rafidTracking = Math.min(12.5, Math.max(7, ((dilrubaW - rafidRawW) / 4) * 0.85));
   const heartGap = 28;
 
-  drawVectorHeart(ctx, width / 2, 1004, 21, '#A6264B');
-  drawTrackedText(ctx, 'Rafid', width / 2 - heartGap, 1022, rafidTracking, 'right');
-  drawTrackedText(ctx, 'Dilruba', width / 2 + heartGap, 1022, dilrubaTracking, 'left');
+  drawVectorHeart(ctx, width / 2, titleBaselineY - 18, 21, '#A6264B');
+  drawTrackedText(ctx, 'Rafid', width / 2 - heartGap, titleBaselineY, rafidTracking, 'right');
+  drawTrackedText(ctx, 'Dilruba', width / 2 + heartGap, titleBaselineY, dilrubaTracking, 'left');
 
-  const cleanCaption = caption.trim();
-  const cleanGuest = guestName.trim();
-  let nextY = 1072;
-
-  if (cleanCaption) {
+  if (captionLines.length > 0) {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#5E1128';
     ctx.font = 'italic 600 36px "Cormorant Garamond", Georgia, serif';
-    const captionLines = wrapLines(ctx, `“${cleanCaption}”`, width - 190, 2);
     captionLines.forEach((line, idx) => {
-      ctx.fillText(line, width / 2, nextY + idx * 44);
+      ctx.fillText(line, width / 2, captionStartY + idx * 44);
     });
-    nextY += captionLines.length * 44 + 8;
   }
 
-  if (cleanGuest) {
+  if (guestY !== null && cleanGuest) {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#8C5B62';
     ctx.font = '600 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`Captured by ${cleanGuest}`, width / 2, Math.max(nextY, 1110));
+    ctx.fillText(`Captured by ${cleanGuest}`, width / 2, guestY);
   }
 
   ctx.strokeStyle = 'rgba(201, 152, 112, 0.6)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(width / 2 - 220, 1202);
-  ctx.lineTo(width / 2 + 220, 1202);
+  ctx.moveTo(width / 2 - 220, dividerY);
+  ctx.lineTo(width / 2 + 220, dividerY);
   ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#7A1C38';
   ctx.font = '600 28px "Cormorant Garamond", Georgia, serif';
-  ctx.fillText('Wedding Reception  ·  10 January 2027', width / 2, 1244);
+  ctx.fillText('Wedding Reception  ·  10 January 2027', width / 2, dateY);
 
   ctx.fillStyle = '#5D4247';
   ctx.font = '500 20px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText("Officer's Club, Bailey Road (Ground Floor)", width / 2, 1280);
+  ctx.fillText("Officer's Club, Bailey Road (Ground Floor)", width / 2, venueY);
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -353,6 +375,15 @@ async function renderFramedPhotoPngBlob(
       else reject(new Error('Failed to export photo'));
     }, 'image/png');
   });
+}
+
+function buildPhotoDownloadName(guest: string, caption: string, ext: string): string {
+  const base = (caption.trim() || guest.trim() || 'memory')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 42);
+  return `rafid-dilruba-${base || 'memory'}.${ext}`;
 }
 
 function formatPhotoTime(ms: number): string {
@@ -384,6 +415,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   onDeletePhoto,
   onRequestDeletePhoto,
   onDismissDeleteRequest,
+  onSavePhotoAiMeta,
   onSignIn,
 }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -394,6 +426,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   const [selectedFileSizeMb, setSelectedFileSizeMb] = useState<number | null>(null);
   const [copiedDriveLink, setCopiedDriveLink] = useState(false);
   const [caption, setCaption] = useState('');
+  const [selectedMoment, setSelectedMoment] = useState<AlbumMomentId | null>(null);
   const [guestName, setGuestName] = useState(
     defaultGuestName.slice(0, RECEPTION_PHOTO_MAX_NAME_LENGTH)
   );
@@ -403,6 +436,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   const [galleryToast, setGalleryToast] = useState<string | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [albumOpen, setAlbumOpen] = useState(false);
   const [lightboxPhotoId, setLightboxPhotoId] = useState<string | null>(null);
   const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null);
   const [confirmDriveDeletePhoto, setConfirmDriveDeletePhoto] =
@@ -517,6 +551,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     if (uploading) return;
     selectedFileRef.current = null;
     setSelectedFileSizeMb(null);
+    setSelectedMoment(null);
     setPreviewUrl(null);
     setFeedback(null);
     setNameError(false);
@@ -578,12 +613,14 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         imageData: compressed,
         caption: caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH),
         uploaderName: finalName,
+        moment: selectedMoment,
         originalFile: fileForDrive,
       });
       selectedFileRef.current = null;
       setSelectedFileSizeMb(null);
       setGuestName(finalName);
       setCaption('');
+      setSelectedMoment(null);
       setPreviewUrl(null);
       setFeedback(null);
       if (result && result.driveError) {
@@ -614,6 +651,29 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
     }
   };
 
+  const handleDownloadOriginal = (
+    src: string,
+    photoCaption: string,
+    photoGuest: string
+  ) => {
+    try {
+      const ext = src.startsWith('data:image/webp')
+        ? 'webp'
+        : src.startsWith('data:image/png')
+        ? 'png'
+        : 'jpg';
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = buildPhotoDownloadName(photoGuest, photoCaption, ext);
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast('Photo downloaded in its exact original aspect ratio.');
+    } catch {
+      showToast('Could not download this photo right now.');
+    }
+  };
+
   const handleDownloadFramed = async (
     src: string,
     photoCaption: string,
@@ -627,12 +687,16 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'rafid-dilruba-reception-photo.png';
+      a.download = buildPhotoDownloadName(photoGuest, photoCaption, 'png').replace(
+        /\.png$/,
+        '-polaroid.png'
+      );
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      setFeedback('Framed keepsake photo saved.');
+      setFeedback('Framed keepsake photo saved (exact aspect ratio).');
+      showToast('Polaroid keepsake saved with exact aspect ratio.');
     } catch {
       setFeedback('Could not frame this photo format in your browser. Try JPG or PNG.');
     } finally {
@@ -843,6 +907,18 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         <button
           type="button"
           tabIndex={isInteractive ? 0 : -1}
+          onClick={() => setAlbumOpen(true)}
+          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#8B1E3F]/30 bg-gradient-to-b from-[#FFFDF9] to-[#F7E8D8] px-4 py-2.5 font-sans text-xs sm:text-sm font-semibold text-[#691630] shadow-[0_6px_16px_-10px_rgba(122,28,56,0.45)] transition-all duration-150 hover:border-[#8B1E3F]/55 hover:from-[#FFF8EE] hover:to-[#F3DEC7] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+        >
+          <BookOpen className="h-4 w-4 text-[#A6264B]" aria-hidden="true" />
+          <span>
+            View Full Album{safePhotos.length > 0 ? ` (${safePhotos.length})` : ''}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          tabIndex={isInteractive ? 0 : -1}
           onClick={() => setQrOpen(true)}
           className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-[#FFF9F0] px-4 py-2.5 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors duration-150 hover:border-[#A6264B]/55 hover:bg-[#F7E8D8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
         >
@@ -976,7 +1052,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-3.5">
+            <div className="columns-2 gap-3 sm:columns-3 sm:gap-3.5">
               {safePhotos.map((item) => (
                 <div
                   key={item.id}
@@ -990,17 +1066,18 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                     }
                   }}
                   aria-label={`View photo by ${item.uploaderName}${item.caption ? `: ${item.caption}` : ''}`}
-                  className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#D8B48A]/55 bg-[#FFFDF9] p-1.5 pb-2.5 text-left shadow-[0_8px_22px_-12px_rgba(122,28,56,0.22)] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#A6264B]/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+                  className="group mb-3 sm:mb-3.5 flex break-inside-avoid cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#D8B48A]/55 bg-[#FFFDF9] p-1.5 pb-2.5 text-left shadow-xs transition-colors duration-150 hover:border-[#A6264B]/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
                 >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[#2A1424]">
+                  <div className="relative w-full overflow-hidden rounded-xl bg-[#2A1424]">
                     <img
                       src={item.imageData}
                       alt={item.caption || `Reception memory captured by ${item.uploaderName}`}
                       loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      decoding="async"
+                      className="block h-auto w-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
                     />
                     {item.deleteRequestedBy && (isAdmin || user?.uid === item.authorId) && (
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-[#2B1220]/85 px-2 py-0.5 font-sans text-[10px] font-medium text-[#FFE6B8] backdrop-blur-xs">
+                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-[#2B1220]/85 px-2 py-0.5 font-sans text-[10px] font-medium text-[#FFE6B8]">
                         <Clock className="h-2.5 w-2.5" aria-hidden="true" />
                         <span>{isAdmin ? 'Review delete' : 'Pending'}</span>
                       </span>
@@ -1008,7 +1085,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                     {isSafeDriveViewUrl(item.driveViewUrl) && (
                       <span
                         title="Full-quality copy available on Google Drive"
-                        className="absolute bottom-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#2B1220]/75 text-[#FFE8B0] backdrop-blur-xs"
+                        className="absolute bottom-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#2B1220]/75 text-[#FFE8B0]"
                       >
                         <HardDrive className="h-2.5 w-2.5" aria-hidden="true" />
                       </span>
@@ -1068,6 +1145,8 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
           originalFileSizeMb={selectedFileSizeMb}
           caption={caption}
           onCaptionChange={setCaption}
+          moment={selectedMoment}
+          onMomentChange={setSelectedMoment}
           guestName={guestName}
           onGuestNameChange={(val) => {
             setGuestName(val);
@@ -1179,6 +1258,21 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                   aria-hidden="true"
                 />
                 <span>{activeLightboxPhoto.heartCount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadOriginal(
+                    activeLightboxPhoto.imageData,
+                    activeLightboxPhoto.caption,
+                    activeLightboxPhoto.uploaderName
+                  )
+                }
+                className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white px-4 py-2 font-sans text-xs font-semibold text-[#7A1C38] hover:bg-[#FAF0E6]"
+              >
+                <ImageDown className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                <span>Download Photo</span>
               </button>
 
               <button
@@ -1395,6 +1489,39 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
 
       {/* Offline QR Code & Printable Table Card Modal */}
       <PhotoWallQrModal open={qrOpen} onClose={() => setQrOpen(false)} />
+
+      {/* Editorial Full Wedding Album Modal */}
+      <FullAlbumModal
+        open={albumOpen}
+        photos={safePhotos}
+        hasMorePhotos={hasMorePhotos}
+        safeAlbumUrl={safeAlbumUrl}
+        isSignedIn={isSignedIn}
+        isAdmin={isAdmin}
+        user={user}
+        exporting={exporting}
+        onClose={() => setAlbumOpen(false)}
+        onLoadMorePhotos={onLoadMorePhotos}
+        onLikePhoto={handleLikePhoto}
+        onSavePhotoAiMeta={onSavePhotoAiMeta}
+        onDownloadOriginal={(photo) =>
+          handleDownloadOriginal(photo.imageData, photo.caption, photo.uploaderName)
+        }
+        onSaveFramed={(photo) =>
+          handleDownloadFramed(photo.imageData, photo.caption, photo.uploaderName)
+        }
+        onShareFramed={(photo) =>
+          handleShareFramed(photo.imageData, photo.caption, photo.uploaderName)
+        }
+        onSignIn={onSignIn}
+        onSignInForDrive={async () => {
+          try {
+            await onSignIn();
+          } catch {
+            showToast('Sign in with Google to open the Drive folder.');
+          }
+        }}
+      />
     </div>
   );
 };

@@ -106,6 +106,9 @@ import {
   PHOTO_WALL_MIN_URL_LENGTH,
   PHOTO_WALL_URL_PATTERN,
   PREFERRED_DRIVE_EMAIL,
+  RECEPTION_PHOTO_AI_DESC_MAX_LENGTH,
+  RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH,
+  RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH,
   RECEPTION_PHOTO_MAX_CAPTION_LENGTH,
   RECEPTION_PHOTO_MAX_NAME_LENGTH,
   RECEPTION_PHOTO_MAX_REASON_LENGTH,
@@ -128,6 +131,7 @@ import {
   setWebAudioMuted,
   setWebAudioVolume,
 } from './utils/sound';
+import { ALBUM_MOMENT_MAP, type AlbumMomentId } from './utils/albumCurator';
 
 const MAX_FLOATING_LANTERNS = 14;
 const INITIAL_VOLUME = 0.3;
@@ -1321,6 +1325,10 @@ export default function App() {
               deleteRequestReason?: unknown;
               driveFileId?: unknown;
               driveViewUrl?: unknown;
+              aiMoment?: unknown;
+              aiTitle?: unknown;
+              aiMood?: unknown;
+              aiDescription?: unknown;
               createdAt?: { toMillis?: () => number } | null;
             };
             const rawImage = typeof data.imageData === 'string' ? data.imageData : '';
@@ -1328,6 +1336,23 @@ export default function App() {
               typeof data.heartCount === 'number' && Number.isFinite(data.heartCount)
                 ? Math.max(0, Math.floor(data.heartCount))
                 : 0;
+            const rawAiMoment =
+              typeof data.aiMoment === 'string' &&
+              /^(couple|ceremony|family|celebration|details|candid)$/.test(data.aiMoment)
+                ? (data.aiMoment as ReceptionPhotoItem['aiMoment'])
+                : undefined;
+            const rawAiTitle =
+              typeof data.aiTitle === 'string' && data.aiTitle.trim()
+                ? data.aiTitle.trim().slice(0, RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH)
+                : undefined;
+            const rawAiMood =
+              typeof data.aiMood === 'string' && data.aiMood.trim()
+                ? data.aiMood.trim().slice(0, RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH)
+                : undefined;
+            const rawAiDescription =
+              typeof data.aiDescription === 'string' && data.aiDescription.trim()
+                ? data.aiDescription.trim().slice(0, RECEPTION_PHOTO_AI_DESC_MAX_LENGTH)
+                : undefined;
             return {
               id: docSnap.id,
               imageData: rawImage,
@@ -1354,6 +1379,10 @@ export default function App() {
               driveViewUrl: isSafeDriveViewUrl(data.driveViewUrl)
                 ? data.driveViewUrl
                 : undefined,
+              aiMoment: rawAiMoment,
+              aiTitle: rawAiTitle,
+              aiMood: rawAiMood,
+              aiDescription: rawAiDescription,
             };
           })
           .filter((item) => isSafeStoredPhotoData(item.imageData));
@@ -2449,6 +2478,7 @@ export default function App() {
       imageData: string;
       caption: string;
       uploaderName: string;
+      moment?: AlbumMomentId | null;
       originalFile?: File | null;
     }): Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string }> => {
       const currentUser = auth.currentUser;
@@ -2500,6 +2530,22 @@ export default function App() {
           const errObj = wrapped instanceof Error ? wrapped : new Error(String(wrapped));
           setFirestoreAsyncError(errObj);
           throw errObj;
+        }
+      }
+
+      // Save uploader's optional manual moment tag (never auto-generated text)
+      if (payload.moment && /^(couple|ceremony|family|celebration|details|candid)$/.test(payload.moment)) {
+        const momentMeta = ALBUM_MOMENT_MAP[payload.moment];
+        try {
+          await updateDoc(photoRef, {
+            aiMoment: payload.moment,
+            aiTitle: (cleanCaption || momentMeta.label).slice(0, RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH),
+            aiMood: 'Tagged',
+            aiDescription: (cleanCaption || momentMeta.shortLabel).slice(0, RECEPTION_PHOTO_AI_DESC_MAX_LENGTH),
+            aiUpdatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal: photo is already live
         }
       }
 
@@ -2798,6 +2844,51 @@ export default function App() {
       }
     }
   }, []);
+
+  const handleSavePhotoAiMeta = useCallback(
+    async (
+      photoId: string,
+      meta: {
+        moment: string;
+        title: string;
+        mood: string;
+        description: string;
+      }
+    ) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified) return;
+      const target = photos.find((p) => p.id === photoId);
+      const canPersist =
+        currentUser.email === ADMIN_EMAIL ||
+        (target && target.authorId === currentUser.uid);
+      if (!canPersist) return;
+
+      const cleanTitle = meta.title.trim().slice(0, RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH) || 'Reception Memory';
+      const cleanMood = meta.mood.trim().slice(0, RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH) || 'Warm';
+      const cleanDesc = meta.description.trim().slice(0, RECEPTION_PHOTO_AI_DESC_MAX_LENGTH);
+      if (!cleanDesc || !/^(couple|ceremony|family|celebration|details|candid)$/.test(meta.moment)) {
+        return;
+      }
+
+      const path = `photos/${photoId}`;
+      try {
+        await updateDoc(doc(db, 'photos', photoId), {
+          aiMoment: meta.moment,
+          aiTitle: cleanTitle,
+          aiMood: cleanMood,
+          aiDescription: cleanDesc,
+          aiUpdatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        } catch (wrapped) {
+          console.error('Could not save AI album notes:', wrapped);
+        }
+      }
+    },
+    [photos]
+  );
 
   const handleSignInForPhoto = useCallback(async (): Promise<User | null> => {
     const signedInUser = await signInWithGoogle();
@@ -5140,6 +5231,7 @@ export default function App() {
                   onDeletePhoto={handleDeletePhoto}
                   onRequestDeletePhoto={handleRequestDeletePhoto}
                   onDismissDeleteRequest={handleDismissDeleteRequest}
+                  onSavePhotoAiMeta={handleSavePhotoAiMeta}
                   onSignInForPhoto={handleSignInForPhoto}
                   driveConnected={driveConnected}
                   driveBridgeConfigured={driveBridgeConfigured}

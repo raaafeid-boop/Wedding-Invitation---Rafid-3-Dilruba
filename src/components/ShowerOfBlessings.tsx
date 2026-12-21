@@ -14,6 +14,7 @@ import {
   LogIn,
   LogOut,
   Mail,
+  PenLine,
   Phone,
   Send,
   Sparkles,
@@ -183,7 +184,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [nameRequiredError, setNameRequiredError] = useState(false);
   const [lastSentBlessing, setLastSentBlessing] = useState<SentBlessingReceipt | null>(null);
   const [pendingPresetWish, setPendingPresetWish] = useState<string | null>(null);
+  const [draftPresetText, setDraftPresetText] = useState('');
   const [confirmNameError, setConfirmNameError] = useState(false);
+  const [confirmMessageError, setConfirmMessageError] = useState(false);
 
   useEffect(() => {
     setAlbumUrlDraft(sharedAlbumUrl);
@@ -206,9 +209,17 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
   const nameInputRef = React.useRef<HTMLInputElement>(null);
   const confirmNameInputRef = React.useRef<HTMLInputElement>(null);
+  const confirmMessageInputRef = React.useRef<HTMLTextAreaElement>(null);
   const inIframe = isEmbeddedIframe();
   const isMobile = isMobileDevice();
   const inAppWebView = isInAppBrowser();
+
+  const closePresetConfirmModal = () => {
+    setPendingPresetWish(null);
+    setDraftPresetText('');
+    setConfirmNameError(false);
+    setConfirmMessageError(false);
+  };
 
   useEffect(() => {
     if (!pendingPresetWish) return;
@@ -220,7 +231,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting) {
         setPendingPresetWish(null);
+        setDraftPresetText('');
         setConfirmNameError(false);
+        setConfirmMessageError(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -481,16 +494,28 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const handleConfirmPresetWish = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!pendingPresetWish || submitting || signingIn) return;
+    const cleanText = draftPresetText.trim().slice(0, BLESSING_MAX_TEXT_LENGTH);
     const cleanSender = senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
+    let hasError = false;
+    if (!cleanText) {
+      setConfirmMessageError(true);
+      hasError = true;
+    }
     if (!cleanSender) {
       setConfirmNameError(true);
-      confirmNameInputRef.current?.focus();
+      hasError = true;
+    }
+    if (hasError) {
+      if (!cleanText) {
+        confirmMessageInputRef.current?.focus();
+      } else {
+        confirmNameInputRef.current?.focus();
+      }
       return;
     }
-    const ok = await submitWish(pendingPresetWish, false);
+    const ok = await submitWish(cleanText, false);
     if (ok) {
-      setPendingPresetWish(null);
-      setConfirmNameError(false);
+      closePresetConfirmModal();
     }
   };
 
@@ -639,7 +664,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             tabIndex={isInteractive ? 0 : -1}
             onClick={() => {
               setConfirmNameError(false);
+              setConfirmMessageError(false);
               setStatusNote(null);
+              setDraftPresetText(wish);
               setPendingPresetWish(wish);
             }}
             className="min-h-[40px] cursor-pointer rounded-xl border border-[#D8B48A]/65 bg-white/85 px-3.5 py-2 font-sans text-xs sm:text-sm font-medium text-[#6B3B45] shadow-2xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[#A6264B]/50 hover:bg-[#FFF9F3] hover:text-[#7A1C38] active:scale-95 disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
@@ -1529,8 +1556,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
             aria-label="Confirm sending blessing"
             onClick={() => {
               if (!submitting) {
-                setPendingPresetWish(null);
-                setConfirmNameError(false);
+                closePresetConfirmModal();
               }
             }}
             className="fixed inset-0 z-[100] flex items-center justify-center bg-[#1E0C16]/75 p-4 backdrop-blur-xs select-none"
@@ -1539,15 +1565,12 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
               noValidate
               onSubmit={(e) => void handleConfirmPresetWish(e)}
               onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-sm rounded-3xl border border-[#D8B48A]/80 bg-gradient-to-b from-[#FFFDF9] via-[#FDF5ED] to-[#F8E7DF] p-5 sm:p-6 text-center shadow-[0_28px_70px_-14px_rgba(32,10,20,0.62)]"
+              className="relative max-h-[92svh] w-full max-w-md overflow-y-auto rounded-3xl border border-[#D8B48A]/80 bg-gradient-to-b from-[#FFFDF9] via-[#FDF5ED] to-[#F8E7DF] p-5 sm:p-6 text-center shadow-[0_28px_70px_-14px_rgba(32,10,20,0.62)]"
             >
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => {
-                  setPendingPresetWish(null);
-                  setConfirmNameError(false);
-                }}
+                onClick={closePresetConfirmModal}
                 aria-label="Close confirmation dialog"
                 className="absolute right-3.5 top-3.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#D8B48A]/65 bg-white/95 text-[#7A1C38] hover:bg-white disabled:opacity-50"
               >
@@ -1559,14 +1582,93 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
               </div>
 
               <h4 className="mt-2 font-serif text-2xl font-semibold text-[#7A1C38]">
-                Send This Blessing?
+                Customize &amp; Send Blessing
               </h4>
-
-              <p className="mt-2 rounded-2xl border border-[#D8B48A]/60 bg-white/85 px-4 py-3 font-serif text-lg italic font-medium text-[#5E1128]">
-                &ldquo;{pendingPresetWish}&rdquo;
+              <p className="mt-0.5 font-sans text-[11px] text-[#7E5D63]">
+                Edit this message, pick another wish, or write your own
               </p>
 
-              <div className="mt-4 space-y-2.5 text-left">
+              <div className="mt-3.5 text-left">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="confirm-blessing-message"
+                    className="block font-sans text-[11px] font-semibold text-[#692238]"
+                  >
+                    Your blessing *
+                  </label>
+                  <span className="font-sans text-[10px] tabular-nums text-[#8C646B]">
+                    {draftPresetText.length}/{BLESSING_MAX_TEXT_LENGTH}
+                  </span>
+                </div>
+                <textarea
+                  ref={confirmMessageInputRef}
+                  id="confirm-blessing-message"
+                  rows={3}
+                  required
+                  aria-required="true"
+                  aria-invalid={confirmMessageError}
+                  maxLength={BLESSING_MAX_TEXT_LENGTH}
+                  value={draftPresetText}
+                  onChange={(e) => {
+                    setDraftPresetText(e.target.value);
+                    if (e.target.value.trim()) {
+                      setConfirmMessageError(false);
+                    }
+                  }}
+                  placeholder="Write your own blessing for Rafid & Dilruba..."
+                  className={`mt-1 w-full resize-none select-text rounded-2xl border px-3.5 py-2.5 font-serif text-base sm:text-lg leading-snug text-[#5E1128] placeholder:font-sans placeholder:text-sm placeholder:text-[#9D7F84] focus:outline-none ${
+                    confirmMessageError
+                      ? 'border-[#B92D49] bg-[#FFF5F7] ring-2 ring-[#B92D49]/20 focus:border-[#8B1E3F]'
+                      : 'border-[#D8B48A]/70 bg-white focus:border-[#8B1E3F]'
+                  }`}
+                />
+                {confirmMessageError && (
+                  <p className="mt-1 font-sans text-[11px] font-medium text-[#A6264B]">
+                    Please write or choose a blessing before sending.
+                  </p>
+                )}
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {PRESET_WISHES.map((preset) => {
+                    const isActive = draftPresetText.trim() === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => {
+                          setDraftPresetText(preset);
+                          setConfirmMessageError(false);
+                        }}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 font-sans text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                          isActive
+                            ? 'border-[#8B1E3F] bg-[#8B1E3F] text-white'
+                            : 'border-[#D8B48A]/65 bg-white/85 text-[#6B3B45] hover:border-[#A6264B]/55 hover:bg-[#FAF0E6]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setDraftPresetText('');
+                      setConfirmMessageError(false);
+                      window.setTimeout(() => {
+                        confirmMessageInputRef.current?.focus();
+                      }, 10);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-dashed border-[#A6264B]/50 bg-[#FFF9F3] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#7A1C38] hover:border-[#8B1E3F] hover:bg-[#FAF0E6] disabled:opacity-50"
+                  >
+                    <PenLine className="h-3 w-3" aria-hidden="true" />
+                    <span>Write my own</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-3.5 space-y-2.5 text-left">
                 <div>
                   <label
                     htmlFor="confirm-blessing-name"
@@ -1628,10 +1730,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => {
-                    setPendingPresetWish(null);
-                    setConfirmNameError(false);
-                  }}
+                  onClick={closePresetConfirmModal}
                   className="min-h-[44px] flex-1 cursor-pointer rounded-xl border border-[#D8B48A]/75 bg-white px-3 py-2 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-50"
                 >
                   Cancel

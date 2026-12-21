@@ -103,7 +103,12 @@ service cloud.firestore {
           'deleteRequestedBy',
           'deleteRequestReason',
           'driveFileId',
-          'driveViewUrl'
+          'driveViewUrl',
+          'aiMoment',
+          'aiTitle',
+          'aiMood',
+          'aiDescription',
+          'aiUpdatedAt'
         ])
         && data.imageData is string
         && data.imageData.size() >= 100
@@ -134,7 +139,29 @@ service cloud.firestore {
           && data.driveViewUrl.size() >= 25
           && data.driveViewUrl.size() <= 260
           && data.driveViewUrl.matches('^https://drive\\.google\\.com/[a-zA-Z0-9_\\-/?=&%.]+$')
-        ));
+        ))
+        && (!('aiMoment' in data) || (
+          data.aiMoment is string
+          && data.aiMoment.size() >= 4
+          && data.aiMoment.size() <= 16
+          && data.aiMoment.matches('^(couple|ceremony|family|celebration|details|candid)$')
+        ))
+        && (!('aiTitle' in data) || (
+          data.aiTitle is string
+          && data.aiTitle.size() >= 1
+          && data.aiTitle.size() <= 72
+        ))
+        && (!('aiMood' in data) || (
+          data.aiMood is string
+          && data.aiMood.size() >= 1
+          && data.aiMood.size() <= 24
+        ))
+        && (!('aiDescription' in data) || (
+          data.aiDescription is string
+          && data.aiDescription.size() >= 1
+          && data.aiDescription.size() <= 240
+        ))
+        && (!('aiUpdatedAt' in data) || data.aiUpdatedAt is timestamp);
     }
 
     match /blessings/{blessingId} {
@@ -230,7 +257,12 @@ service cloud.firestore {
         && !('deleteRequestedBy' in incoming())
         && !('deleteRequestReason' in incoming())
         && !('driveFileId' in incoming())
-        && !('driveViewUrl' in incoming());
+        && !('driveViewUrl' in incoming())
+        && !('aiMoment' in incoming())
+        && !('aiTitle' in incoming())
+        && !('aiMood' in incoming())
+        && !('aiDescription' in incoming())
+        && !('aiUpdatedAt' in incoming());
 
       allow update: if isValidId(photoId)
         && isValidReceptionPhoto(incoming())
@@ -274,6 +306,17 @@ service cloud.firestore {
             && 'driveFileId' in incoming()
             && 'driveViewUrl' in incoming()
             && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveViewUrl'])
+          )
+          // Tier 5: Admin or original uploader saving AI curation metadata
+          || (
+            (isAdmin() || (isVerifiedUser() && existing().authorId == request.auth.uid))
+            && 'aiMoment' in incoming()
+            && 'aiTitle' in incoming()
+            && 'aiMood' in incoming()
+            && 'aiDescription' in incoming()
+            && 'aiUpdatedAt' in incoming()
+            && incoming().aiUpdatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['aiMoment', 'aiTitle', 'aiMood', 'aiDescription', 'aiUpdatedAt'])
           )
         );
 

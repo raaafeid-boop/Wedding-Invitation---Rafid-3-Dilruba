@@ -190,6 +190,36 @@
           "maxLength": 260,
           "pattern": "^https://drive\\.google\\.com/[a-zA-Z0-9_\\-/?=&%.]+$"
         },
+        "aiMoment": {
+          "type": "string",
+          "description": "AI-detected wedding album moment category.",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^(couple|ceremony|family|celebration|details|candid)$"
+        },
+        "aiTitle": {
+          "type": "string",
+          "description": "Short poetic AI-generated title for the photo.",
+          "minLength": 1,
+          "maxLength": 72
+        },
+        "aiMood": {
+          "type": "string",
+          "description": "Single warm mood word describing the photo.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "aiDescription": {
+          "type": "string",
+          "description": "Heartfelt editorial AI description grounded in visible image details.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "aiUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when AI curation metadata was saved."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

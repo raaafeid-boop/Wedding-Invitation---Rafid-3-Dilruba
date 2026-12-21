@@ -39,6 +39,11 @@ export const RECEPTION_PHOTO_DATA_PREFIXES = [
   'data:image/jpeg;base64,',
   'data:image/webp;base64,',
 ] as const;
+export const RECEPTION_PHOTO_AI_MOMENT_PATTERN =
+  /^(couple|ceremony|family|celebration|details|candid)$/;
+export const RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH = 72;
+export const RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH = 24;
+export const RECEPTION_PHOTO_AI_DESC_MAX_LENGTH = 240;
 
 export const PREFERRED_DRIVE_EMAIL = 'Dilrubarafid@gmail.com';
 export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';

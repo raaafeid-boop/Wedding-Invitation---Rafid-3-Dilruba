@@ -32,6 +32,7 @@ import {
   type FilterPresetId,
   type PhotoEditState,
 } from '../utils/photoEditor';
+import { ALBUM_MOMENTS, type AlbumMomentId } from '../utils/albumCurator';
 
 type EditorTab = 'post' | 'crop' | 'filters' | 'adjust';
 
@@ -40,6 +41,8 @@ interface PhotoEditorModalProps {
   originalFileSizeMb: number | null;
   caption: string;
   onCaptionChange: (value: string) => void;
+  moment?: AlbumMomentId | null;
+  onMomentChange?: (value: AlbumMomentId | null) => void;
   guestName: string;
   onGuestNameChange: (value: string) => void;
   nameError: boolean;
@@ -110,6 +113,8 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
   originalFileSizeMb,
   caption,
   onCaptionChange,
+  moment = null,
+  onMomentChange,
   guestName,
   onGuestNameChange,
   nameError,
@@ -621,7 +626,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
             htmlFor="editor-photo-caption"
             className="block font-sans text-[11px] font-medium text-[#692238]"
           >
-            Caption (optional)
+            Your description / caption (optional)
           </label>
           <input
             id="editor-photo-caption"
@@ -629,7 +634,7 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
             maxLength={RECEPTION_PHOTO_MAX_CAPTION_LENGTH}
             value={caption}
             onChange={(e) => onCaptionChange(e.target.value)}
-            placeholder="A favorite moment from tonight..."
+            placeholder="Describe this moment in your own words..."
             className="mt-1 w-full select-text rounded-xl border border-[#D8B48A]/70 bg-white px-3 py-2 font-sans text-sm sm:text-xs text-[#4E3439] placeholder:text-[#9C7D83] focus:border-[#A6264B] focus:outline-none focus:ring-2 focus:ring-[#A6264B]/20"
           />
         </div>
@@ -656,6 +661,33 @@ export const PhotoEditorModal: React.FC<PhotoEditorModalProps> = ({
           )}
         </div>
       </div>
+
+      {onMomentChange && (
+        <div>
+          <span className="block font-sans text-[11px] font-medium text-[#692238]">
+            Album moment (optional)
+          </span>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {ALBUM_MOMENTS.map((m) => {
+              const selected = moment === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onMomentChange(selected ? null : m.id)}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1 font-sans text-[11px] font-medium transition-colors ${
+                    selected
+                      ? 'border-[#8B1E3F] bg-[#8B1E3F] text-white'
+                      : 'border-[#D8B48A]/65 bg-white text-[#692238] hover:bg-[#FAF0E6]'
+                  }`}
+                >
+                  {m.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 

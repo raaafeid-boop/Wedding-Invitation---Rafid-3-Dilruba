@@ -22,6 +22,7 @@ import {
 } from './ReceptionPhotoWall';
 import { downloadReceptionIcs, getGoogleCalendarUrl } from '../utils/calendar';
 import { type SentBlessingReceipt } from '../utils/lanternThemes';
+import type { AlbumMomentId, PhotoAiMetadata } from '../utils/albumCurator';
 
 const VENUE_MAPS_URL =
   'https://www.google.com/maps/place/26,+Baily+Road,+26+Bailey+Rd,+Dhaka+1000/@23.7425616,90.4044848,272m/data=!3m1!1e3!4m6!3m5!1s0x3755b88db25688dd:0x882f0bac363f9b01!8m2!3d23.7427367!4d90.4050927!16s%2Fg%2F11hb1th2wv?entry=ttu&g_ep=EgoyMDI2MTEzMC4wIKXMDSoASAFQAw%3D%3D';
@@ -55,6 +56,7 @@ interface WeddingAnnouncementProps {
     imageData: string;
     caption: string;
     uploaderName: string;
+    moment?: AlbumMomentId | null;
     originalFile?: File | null;
   }) => Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string } | void>;
   onReactPhoto: (photoId: string) => Promise<void>;
@@ -64,6 +66,7 @@ interface WeddingAnnouncementProps {
   ) => Promise<string | void>;
   onRequestDeletePhoto: (photoId: string, reason: string) => Promise<void>;
   onDismissDeleteRequest: (photoId: string) => Promise<void>;
+  onSavePhotoAiMeta?: (photoId: string, meta: PhotoAiMetadata) => Promise<void>;
   onSignInForPhoto: () => Promise<User | null>;
   driveConnected: boolean;
   driveBridgeConfigured: boolean;
@@ -109,6 +112,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
   onDeletePhoto,
   onRequestDeletePhoto,
   onDismissDeleteRequest,
+  onSavePhotoAiMeta,
   onSignInForPhoto,
   driveConnected,
   driveBridgeConfigured,
@@ -389,6 +393,7 @@ export const WeddingAnnouncement: React.FC<WeddingAnnouncementProps> = React.mem
           onDeletePhoto={onDeletePhoto}
           onRequestDeletePhoto={onRequestDeletePhoto}
           onDismissDeleteRequest={onDismissDeleteRequest}
+          onSavePhotoAiMeta={onSavePhotoAiMeta}
           onSignIn={onSignInForPhoto}
         />
 
