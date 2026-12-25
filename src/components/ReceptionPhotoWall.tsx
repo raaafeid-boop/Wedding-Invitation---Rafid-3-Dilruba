@@ -9,13 +9,16 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Film,
   HardDrive,
   Heart,
   ImageDown,
   ImagePlus,
+  Play,
   QrCode,
   Share2,
   Trash2,
+  Tv,
   X,
 } from 'lucide-react';
 import {
@@ -35,6 +38,17 @@ import { isSafeDriveViewUrl } from '../utils/googleDrive';
 import { PhotoWallQrModal } from './PhotoWallQrModal';
 import { PhotoEditorModal } from './PhotoEditorModal';
 import { FullAlbumModal } from './FullAlbumModal';
+import {
+  BatchMediaUploadModal,
+  type BatchMediaItem,
+} from './BatchMediaUploadModal';
+import {
+  buildDriveVideoPreviewUrl,
+  extractVideoPosterAndMeta,
+  formatVideoDuration,
+  isImageFile,
+  isVideoFile,
+} from '../utils/videoMedia';
 import type { AlbumMomentId, PhotoAiMetadata } from '../utils/albumCurator';
 
 export interface ReceptionPhotoItem {
@@ -54,6 +68,9 @@ export interface ReceptionPhotoItem {
   aiTitle?: string;
   aiMood?: string;
   aiDescription?: string;
+  mediaType?: 'image' | 'video';
+  videoDurationSec?: number;
+  videoMimeType?: string;
 }
 
 interface ReceptionPhotoWallProps {
@@ -72,6 +89,9 @@ interface ReceptionPhotoWallProps {
     uploaderName: string;
     moment?: AlbumMomentId | null;
     originalFile?: File | null;
+    mediaType?: 'image' | 'video';
+    videoDurationSec?: number;
+    videoMimeType?: string;
   }) => Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string } | void>;
   onReactPhoto: (photoId: string) => Promise<void>;
   onDeletePhoto: (
@@ -82,9 +102,11 @@ interface ReceptionPhotoWallProps {
   onDismissDeleteRequest: (photoId: string) => Promise<void>;
   onSavePhotoAiMeta?: (photoId: string, meta: PhotoAiMetadata) => Promise<void>;
   onSignIn: () => Promise<User | null>;
+  onOpenTvMode?: () => void;
 }
 
 const MAX_SOURCE_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_BATCH_FILES = 20;
 
 function isSafeHttpsUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -417,6 +439,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   onDismissDeleteRequest,
   onSavePhotoAiMeta,
   onSignIn,
+  onOpenTvMode,
 }) => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
@@ -447,6 +470,18 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
   const [likingMap, setLikingMap] = useState<Record<string, boolean>>({});
   const [nameError, setNameError] = useState(false);
 
+  // Batch photo & video upload queue state
+  const [batchItems, setBatchItems] = useState<BatchMediaItem[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchUploading, setBatchUploading] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
+  const [batchSharedMoment, setBatchSharedMoment] = useState<AlbumMomentId | null>(null);
+  const [batchNameError, setBatchNameError] = useState(false);
+  const [playingLightboxVideoId, setPlayingLightboxVideoId] = useState<string | null>(null);
+  const batchAddMoreInputRef = useRef<HTMLInputElement>(null);
+  const batchItemsRef = useRef<BatchMediaItem[]>([]);
+  batchItemsRef.current = batchItems;
+
   const safeAlbumUrl = isSafeHttpsUrl(sharedAlbumUrl) ? sharedAlbumUrl.trim() : '';
   const isSignedIn = Boolean(user?.emailVerified);
   const isAdmin = Boolean(user?.emailVerified && user.email === ADMIN_EMAIL);
@@ -472,6 +507,22 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
       }
     };
   }, [previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      batchItemsRef.current.forEach((item) => {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, []);
+
+  useEffect(() => {
+    setPlayingLightboxVideoId(null);
+  }, [lightboxPhotoId]);
 
   useEffect(() => {
     if (!previewUrl && !lightboxPhotoId) return;
@@ -519,32 +570,297 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
 
   const [isDragOverWall, setIsDragOverWall] = useState(false);
 
-  const openPhotoFile = (file: File) => {
-    const lowerName = (file.name || '').toLowerCase();
-    const hasImageExt = /\.(jpe?g|png|webp|heic|heif|gif|avif)$/.test(lowerName);
-    if (!file.type.startsWith('image/') && !hasImageExt) {
-      setSelectionError('Please choose an image file.');
-      return;
+  const createBatchItem = (file: File): BatchMediaItem => {
+    const mediaType: 'image' | 'video' = isVideoFile(file) ? 'video' : 'image';
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+      file,
+      mediaType,
+      previewUrl: URL.createObjectURL(file),
+      caption: '',
+      sizeMb: Math.round((file.size / (1024 * 1024)) * 10) / 10,
+      status: 'pending',
+    };
+  };
+
+  const openSelectedFiles = (rawFiles: File[], forceAppendToBatch = false) => {
+    if (rawFiles.length === 0) return;
+
+    const valid: File[] = [];
+    let skippedUnsupported = 0;
+    let skippedTooLarge = 0;
+
+    for (const file of rawFiles) {
+      if (!isImageFile(file) && !isVideoFile(file)) {
+        skippedUnsupported += 1;
+        continue;
+      }
+      if (file.size > MAX_SOURCE_FILE_BYTES) {
+        skippedTooLarge += 1;
+        continue;
+      }
+      valid.push(file);
     }
-    if (file.size > MAX_SOURCE_FILE_BYTES) {
-      setSelectionError('Please choose a photo smaller than 25 MB.');
+
+    if (valid.length === 0) {
+      setSelectionError(
+        skippedTooLarge > 0
+          ? 'Selected files must be smaller than 25 MB each.'
+          : 'Please choose valid image or video files.'
+      );
       return;
     }
 
+    const warnings: string[] = [];
+    if (skippedUnsupported > 0) warnings.push(`${skippedUnsupported} unsupported file skipped`);
+    if (skippedTooLarge > 0) warnings.push(`${skippedTooLarge} file over 25 MB skipped`);
+
+    // Single image (when not appending to an existing batch) -> open full PhotoEditorModal studio
+    if (!forceAppendToBatch && !batchOpen && valid.length === 1 && isImageFile(valid[0]) && !isVideoFile(valid[0])) {
+      const file = valid[0];
+      setSelectionError(warnings.length > 0 ? warnings.join(' · ') : null);
+      setFeedback(null);
+      setNameError(false);
+      selectedFileRef.current = file;
+      setSelectedFileSizeMb(Math.round((file.size / (1024 * 1024)) * 10) / 10);
+      setPreviewUrl(URL.createObjectURL(file));
+      return;
+    }
+
+    // Multiple files or any video -> open BatchMediaUploadModal
+    const room = Math.max(0, MAX_BATCH_FILES - (forceAppendToBatch || batchOpen ? batchItems.length : 0));
+    if (room === 0) {
+      setBatchFeedback(`You can upload up to ${MAX_BATCH_FILES} files in one batch.`);
+      return;
+    }
+    const accepted = valid.slice(0, room);
+    if (valid.length > room) {
+      warnings.push(`Added first ${room} (max ${MAX_BATCH_FILES} per batch)`);
+    }
+
+    const nextBatchItems = accepted.map(createBatchItem);
     setSelectionError(null);
-    setFeedback(null);
-    setNameError(false);
-    selectedFileRef.current = file;
-    setSelectedFileSizeMb(Math.round((file.size / (1024 * 1024)) * 10) / 10);
-    const nextUrl = URL.createObjectURL(file);
-    setPreviewUrl(nextUrl);
+    setBatchNameError(false);
+    setBatchFeedback(warnings.length > 0 ? warnings.join(' · ') : null);
+    if (forceAppendToBatch || batchOpen) {
+      setBatchItems((prev) => [...prev, ...nextBatchItems]);
+    } else {
+      setBatchItems(nextBatchItems);
+    }
+    setBatchOpen(true);
+
+    // Probe video durations asynchronously for crisp badges inside the queue
+    nextBatchItems.forEach((entry) => {
+      if (entry.mediaType !== 'video') return;
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      vid.muted = true;
+      vid.onloadedmetadata = () => {
+        if (Number.isFinite(vid.duration) && vid.duration > 0) {
+          const dur = Math.round(vid.duration);
+          setBatchItems((prev) =>
+            prev.map((it) => (it.id === entry.id ? { ...it, durationSec: dur } : it))
+          );
+        }
+        vid.src = '';
+      };
+      vid.onerror = () => {
+        vid.src = '';
+      };
+      vid.src = entry.previewUrl;
+    });
   };
 
   const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
-    openPhotoFile(file);
+    if (files.length === 0) return;
+    openSelectedFiles(files, false);
+  };
+
+  const handleAddMoreSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+    openSelectedFiles(files, true);
+  };
+
+  const handleRemoveBatchItem = (id: string) => {
+    setBatchItems((prev) => {
+      const target = prev.find((i) => i.id === id);
+      if (target) {
+        try {
+          URL.revokeObjectURL(target.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+      const next = prev.filter((i) => i.id !== id);
+      if (next.length === 0) {
+        setBatchOpen(false);
+        setBatchFeedback(null);
+      }
+      return next;
+    });
+  };
+
+  const handleCloseBatch = () => {
+    if (batchUploading) return;
+    batchItems.forEach((item) => {
+      try {
+        URL.revokeObjectURL(item.previewUrl);
+      } catch {
+        // ignore
+      }
+    });
+    setBatchItems([]);
+    setBatchSharedMoment(null);
+    setBatchFeedback(null);
+    setBatchNameError(false);
+    setBatchOpen(false);
+  };
+
+  const handleStartBatchUpload = async (onlyFailed = false) => {
+    if (batchUploading) return;
+    setBatchFeedback(null);
+    setBatchNameError(false);
+
+    let activeUser = user;
+    if (!activeUser || !activeUser.emailVerified) {
+      setBatchUploading(true);
+      try {
+        activeUser = await onSignIn();
+      } catch {
+        setBatchFeedback('Sign-in was cancelled or blocked. Please try again.');
+        setBatchUploading(false);
+        return;
+      }
+      if (!activeUser || !activeUser.emailVerified) {
+        setBatchFeedback('Please verify your Google account to upload photos and videos.');
+        setBatchUploading(false);
+        return;
+      }
+    }
+
+    const finalName = (
+      guestName.trim() ||
+      defaultGuestName.trim() ||
+      activeUser.displayName?.trim() ||
+      activeUser.email?.split('@')[0] ||
+      ''
+    ).slice(0, RECEPTION_PHOTO_MAX_NAME_LENGTH);
+
+    if (!finalName) {
+      setBatchNameError(true);
+      setBatchUploading(false);
+      return;
+    }
+    setGuestName(finalName);
+
+    const queue = batchItems.filter((item) =>
+      onlyFailed ? item.status === 'error' : item.status === 'pending'
+    );
+    if (queue.length === 0) return;
+
+    setBatchUploading(true);
+    let posted = 0;
+    let driveOk = 0;
+    let failed = 0;
+
+    for (const item of queue) {
+      setBatchItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id ? { ...it, status: 'uploading', error: undefined } : it
+        )
+      );
+
+      try {
+        if (item.mediaType === 'video') {
+          const { posterDataUrl, durationSec, mimeType } = await extractVideoPosterAndMeta(
+            item.file
+          );
+          const result = await onUploadPhoto({
+            imageData: posterDataUrl,
+            caption: item.caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH),
+            uploaderName: finalName,
+            moment: batchSharedMoment,
+            originalFile: item.file,
+            mediaType: 'video',
+            videoDurationSec: durationSec,
+            videoMimeType: mimeType,
+          });
+          const hasDrive = Boolean(result && result.driveViewUrl && !result.driveError);
+          if (result?.driveError) {
+            setBatchItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id
+                  ? {
+                      ...it,
+                      status: 'done',
+                      savedToDrive: false,
+                      error: `Posted cover; Drive upload failed: ${result.driveError}`,
+                    }
+                  : it
+              )
+            );
+          } else {
+            if (hasDrive) driveOk += 1;
+            setBatchItems((prev) =>
+              prev.map((it) =>
+                it.id === item.id
+                  ? { ...it, status: 'done', savedToDrive: hasDrive, durationSec }
+                  : it
+              )
+            );
+          }
+          posted += 1;
+        } else {
+          const compressed = await compressPhotoForGallery(item.previewUrl);
+          const result = await onUploadPhoto({
+            imageData: compressed,
+            caption: item.caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH),
+            uploaderName: finalName,
+            moment: batchSharedMoment,
+            originalFile: item.file,
+            mediaType: 'image',
+          });
+          const hasDrive = Boolean(result && (result.driveViewUrl || result.uploadedOriginalToDrive));
+          if (hasDrive) driveOk += 1;
+          setBatchItems((prev) =>
+            prev.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    status: 'done',
+                    savedToDrive: hasDrive,
+                    error: result?.driveError ? `Drive: ${result.driveError}` : undefined,
+                  }
+                : it
+            )
+          );
+          posted += 1;
+        }
+      } catch (err) {
+        failed += 1;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message.slice(0, 120)
+            : 'Could not upload this file.';
+        setBatchItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id ? { ...it, status: 'error', error: msg } : it
+          )
+        );
+      }
+    }
+
+    setBatchUploading(false);
+    const parts = [`${posted} uploaded`];
+    if (driveOk > 0) parts.push(`${driveOk} saved to Drive`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    const summary = parts.join(' · ');
+    setBatchFeedback(summary);
+    showToast(summary, driveOk > 0, failed > 0 && posted === 0);
   };
 
   const handleCloseComposer = () => {
@@ -845,8 +1161,8 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         if (!isInteractive) return;
         e.preventDefault();
         setIsDragOverWall(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) openPhotoFile(file);
+        const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length > 0) openSelectedFiles(files, false);
       }}
       className={`relative mt-8 scroll-mt-16 rounded-2xl border-t border-[#D8B48A]/40 pt-7 text-center transition-colors ${
         isDragOverWall ? 'bg-[#FFF3E8]/90 outline-2 outline-dashed outline-[#A6264B]/60' : ''
@@ -859,7 +1175,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         Live Reception Photo Wall
       </h3>
       <p className="mx-auto mt-1.5 max-w-md font-sans text-xs sm:text-sm leading-relaxed text-[#5D4247]">
-        Snap a moment or upload from your gallery—everyone can view, heart, and download framed keepsakes live.
+        Snap a photo or upload multiple photos &amp; videos at once—everyone can view, play, heart, and save keepsakes live.
       </p>
 
       <input
@@ -875,8 +1191,19 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
       <input
         ref={uploadInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/*"
+        multiple
         onChange={handleFileSelected}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+      <input
+        ref={batchAddMoreInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        onChange={handleAddMoreSelected}
         className="hidden"
         aria-hidden="true"
         tabIndex={-1}
@@ -901,7 +1228,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
           className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white/90 px-4 py-2.5 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] shadow-2xs transition-colors duration-150 hover:border-[#A6264B]/55 hover:bg-[#FAF0E6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
         >
           <ImagePlus className="h-4 w-4 text-[#A6264B]" aria-hidden="true" />
-          <span>Upload Photo</span>
+          <span>Upload Photos / Videos</span>
         </button>
 
         <button
@@ -925,6 +1252,18 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
           <QrCode className="h-4 w-4 text-[#A6264B]" aria-hidden="true" />
           <span>QR Code</span>
         </button>
+
+        {onOpenTvMode && (
+          <button
+            type="button"
+            tabIndex={isInteractive ? 0 : -1}
+            onClick={onOpenTvMode}
+            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#691630]/30 bg-gradient-to-r from-[#2D0E1B] to-[#56162E] px-4 py-2.5 font-sans text-xs sm:text-sm font-semibold text-[#FFEED8] shadow-[0_8px_18px_-8px_rgba(45,14,27,0.55)] transition-transform duration-150 hover:scale-[1.02] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
+          >
+            <Tv className="h-4 w-4 text-[#F3D5A6]" aria-hidden="true" />
+            <span>Live TV Mode</span>
+          </button>
+        )}
 
         {safeAlbumUrl && (
           isSignedIn ? (
@@ -1071,11 +1410,31 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                   <div className="relative w-full overflow-hidden rounded-xl bg-[#2A1424]">
                     <img
                       src={item.imageData}
-                      alt={item.caption || `Reception memory captured by ${item.uploaderName}`}
+                      alt={
+                        item.caption ||
+                        `Reception ${item.mediaType === 'video' ? 'video' : 'memory'} captured by ${item.uploaderName}`
+                      }
                       loading="lazy"
                       decoding="async"
                       className="block h-auto w-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
                     />
+                    {item.mediaType === 'video' && (
+                      <>
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[#FFE8B0]/85 bg-[#1C0B15]/70 text-[#FFE8B0] shadow-md">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                          </span>
+                        </span>
+                        <span className="absolute left-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-full bg-[#1C0B15]/82 px-2 py-0.5 font-sans text-[10px] font-semibold tabular-nums text-[#FFE8B0]">
+                          <Film className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>
+                            {item.videoDurationSec
+                              ? formatVideoDuration(item.videoDurationSec)
+                              : 'Video'}
+                          </span>
+                        </span>
+                      </>
+                    )}
                     {item.deleteRequestedBy && (isAdmin || user?.uid === item.authorId) && (
                       <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-[#2B1220]/85 px-2 py-0.5 font-sans text-[10px] font-medium text-[#FFE6B8]">
                         <Clock className="h-2.5 w-2.5" aria-hidden="true" />
@@ -1199,14 +1558,53 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
             </button>
 
             <div className="mx-auto overflow-hidden rounded-2xl border border-[#D8B48A]/60 bg-[#2A1424]">
-              <img
-                src={activeLightboxPhoto.imageData}
-                alt={
-                  activeLightboxPhoto.caption ||
-                  `Photo shared by ${activeLightboxPhoto.uploaderName}`
-                }
-                className="mx-auto max-h-[58svh] w-full object-contain"
-              />
+              {activeLightboxPhoto.mediaType === 'video' &&
+              activeLightboxPhoto.driveFileId &&
+              playingLightboxVideoId === activeLightboxPhoto.id ? (
+                <iframe
+                  src={buildDriveVideoPreviewUrl(activeLightboxPhoto.driveFileId)}
+                  title={activeLightboxPhoto.caption || `Video by ${activeLightboxPhoto.uploaderName}`}
+                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                  allow="autoplay; fullscreen"
+                  allowFullScreen
+                  className="aspect-video w-full border-0 bg-black"
+                />
+              ) : (
+                <div className="relative">
+                  <img
+                    src={activeLightboxPhoto.imageData}
+                    alt={
+                      activeLightboxPhoto.caption ||
+                      `${activeLightboxPhoto.mediaType === 'video' ? 'Video' : 'Photo'} shared by ${activeLightboxPhoto.uploaderName}`
+                    }
+                    className="mx-auto max-h-[58svh] w-full object-contain"
+                  />
+                  {activeLightboxPhoto.mediaType === 'video' && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/28">
+                      {activeLightboxPhoto.driveFileId ? (
+                        <button
+                          type="button"
+                          onClick={() => setPlayingLightboxVideoId(activeLightboxPhoto.id)}
+                          aria-label="Play video"
+                          className="inline-flex min-h-[52px] cursor-pointer items-center gap-2 rounded-full border border-[#FFE8B0]/85 bg-[#1C0B15]/85 px-6 font-sans text-sm font-semibold text-[#FFE8B0] shadow-lg transition-transform hover:scale-105"
+                        >
+                          <Play className="h-5 w-5 fill-current" aria-hidden="true" />
+                          <span>
+                            Play Video
+                            {activeLightboxPhoto.videoDurationSec
+                              ? ` · ${formatVideoDuration(activeLightboxPhoto.videoDurationSec)}`
+                              : ''}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="rounded-full bg-[#1C0B15]/82 px-4 py-2 font-sans text-xs font-medium text-[#FFE8B0]">
+                          Video preview pending Drive link
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeLightboxPhoto.caption && (
@@ -1272,24 +1670,26 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
                 className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white px-4 py-2 font-sans text-xs font-semibold text-[#7A1C38] hover:bg-[#FAF0E6]"
               >
                 <ImageDown className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-                <span>Download Photo</span>
+                <span>{activeLightboxPhoto.mediaType === 'video' ? 'Save Cover' : 'Download Photo'}</span>
               </button>
 
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() =>
-                  void handleDownloadFramed(
-                    activeLightboxPhoto.imageData,
-                    activeLightboxPhoto.caption,
-                    activeLightboxPhoto.uploaderName
-                  )
-                }
-                className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-full bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2 font-sans text-xs font-semibold text-white shadow-xs hover:scale-[1.01] disabled:opacity-60"
-              >
-                <Download className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
-                <span>{exporting ? 'Framing...' : 'Save Polaroid'}</span>
-              </button>
+              {activeLightboxPhoto.mediaType !== 'video' && (
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() =>
+                    void handleDownloadFramed(
+                      activeLightboxPhoto.imageData,
+                      activeLightboxPhoto.caption,
+                      activeLightboxPhoto.uploaderName
+                    )
+                  }
+                  className="inline-flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-full bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2 font-sans text-xs font-semibold text-white shadow-xs hover:scale-[1.01] disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                  <span>{exporting ? 'Framing...' : 'Save Polaroid'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1487,6 +1887,35 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
         document.body
       )}
 
+      {/* Batch Multi-Photo & Video Upload Studio */}
+      <BatchMediaUploadModal
+        open={batchOpen}
+        items={batchItems}
+        guestName={guestName}
+        nameError={batchNameError}
+        sharedMoment={batchSharedMoment}
+        uploading={batchUploading}
+        isSignedIn={isSignedIn}
+        driveBridgeConfigured={Boolean(driveBridgeConfigured)}
+        safeAlbumUrl={safeAlbumUrl}
+        feedback={batchFeedback}
+        maxBatchCount={MAX_BATCH_FILES}
+        onGuestNameChange={(val) => {
+          setGuestName(val);
+          setBatchNameError(false);
+        }}
+        onSharedMomentChange={setBatchSharedMoment}
+        onItemCaptionChange={(id, cap) =>
+          setBatchItems((prev) =>
+            prev.map((it) => (it.id === id ? { ...it, caption: cap } : it))
+          )
+        }
+        onRemoveItem={handleRemoveBatchItem}
+        onAddMore={() => batchAddMoreInputRef.current?.click()}
+        onStartUpload={handleStartBatchUpload}
+        onClose={handleCloseBatch}
+      />
+
       {/* Offline QR Code & Printable Table Card Modal */}
       <PhotoWallQrModal open={qrOpen} onClose={() => setQrOpen(false)} />
 
@@ -1514,6 +1943,7 @@ export const ReceptionPhotoWall: React.FC<ReceptionPhotoWallProps> = ({
           handleShareFramed(photo.imageData, photo.caption, photo.uploaderName)
         }
         onSignIn={onSignIn}
+        onOpenTvMode={onOpenTvMode}
         onSignInForDrive={async () => {
           try {
             await onSignIn();

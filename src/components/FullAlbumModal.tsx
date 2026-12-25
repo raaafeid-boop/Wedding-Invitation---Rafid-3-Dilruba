@@ -20,12 +20,16 @@ import {
   Play,
   Search,
   Share2,
-  Shuffle,
   Tag,
+  Tv,
   X,
 } from 'lucide-react';
 import type { ReceptionPhotoItem } from './ReceptionPhotoWall';
 import { isSafeDriveViewUrl } from '../utils/googleDrive';
+import {
+  buildDriveVideoPreviewUrl,
+  formatVideoDuration,
+} from '../utils/videoMedia';
 import {
   ALBUM_MOMENTS,
   ALBUM_MOMENT_MAP,
@@ -234,6 +238,7 @@ interface FullAlbumModalProps {
   onShareFramed: (photo: ReceptionPhotoItem) => Promise<void>;
   onSignIn: () => Promise<User | null>;
   onSignInForDrive: () => Promise<void>;
+  onOpenTvMode?: () => void;
 }
 
 function formatAlbumTime(ts: number): string {
@@ -262,6 +267,7 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
   onSaveFramed,
   onShareFramed,
   onSignInForDrive,
+  onOpenTvMode,
 }) => {
   const [viewMode, setViewMode] = useState<AlbumViewMode>('grid');
   const [sortMode, setSortMode] = useState<AlbumSortMode>('newest');
@@ -269,6 +275,8 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
   const [selectedAuthor, setSelectedAuthor] = useState<string>('all');
   const [selectedMoment, setSelectedMoment] = useState<'all' | AlbumMomentId | 'untagged'>('all');
   const [selectedOrientation, setSelectedOrientation] = useState<'all' | PhotoOrientation>('all');
+  const [videosOnly, setVideosOnly] = useState(false);
+  const [playingVideoId, setPlayingVideoId] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [slideshowPlaying, setSlideshowPlaying] = useState(true);
   const [slideshowIntervalSec, setSlideshowIntervalSec] = useState<4 | 7>(4);
@@ -288,6 +296,10 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [editMoment, setEditMoment] = useState<AlbumMomentId>('candid');
   const [editNote, setEditNote] = useState('');
+
+  useEffect(() => {
+    setPlayingVideoId(null);
+  }, [activeIndex, viewMode, open]);
 
   const previousGridViewRef = useRef<'grid' | 'moments'>('grid');
   const touchStartXRef = useRef<number | null>(null);
@@ -406,6 +418,9 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
       } else if (selectedMoment !== 'all') {
         if (!meta || meta.moment !== selectedMoment) return false;
       }
+      if (videosOnly && p.mediaType !== 'video') {
+        return false;
+      }
       if (selectedOrientation !== 'all') {
         const dims = naturalDims[p.id];
         if (!dims) return true;
@@ -430,7 +445,12 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
       sorted.sort((a, b) => b.createdAtMs - a.createdAtMs);
     }
     return sorted;
-  }, [photos, searchQuery, selectedAuthor, selectedMoment, selectedOrientation, sortMode, metaById, noteById, naturalDims]);
+  }, [photos, searchQuery, selectedAuthor, selectedMoment, selectedOrientation, videosOnly, sortMode, metaById, noteById, naturalDims]);
+
+  const videoCount = useMemo(
+    () => photos.filter((p) => p.mediaType === 'video').length,
+    [photos]
+  );
 
   const photoIndexMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -679,7 +699,8 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
     (searchQuery.trim() ? 1 : 0) +
     (selectedAuthor !== 'all' ? 1 : 0) +
     (selectedMoment !== 'all' ? 1 : 0) +
-    (selectedOrientation !== 'all' ? 1 : 0);
+    (selectedOrientation !== 'all' ? 1 : 0) +
+    (videosOnly ? 1 : 0);
 
   // Masonry card preserving exact natural aspect ratio — ZERO cropping, ZERO fake descriptions
   const renderPhotoCard = (item: ReceptionPhotoItem, realIndex: number) => {
@@ -704,12 +725,25 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
         <div className="relative w-full overflow-hidden rounded-xl bg-[#24111D]">
           <img
             src={item.imageData}
-            alt={manualNote || `Reception memory by ${item.uploaderName}`}
+            alt={manualNote || `Reception ${item.mediaType === 'video' ? 'video' : 'memory'} by ${item.uploaderName}`}
             loading="lazy"
             decoding="async"
             onLoad={(e) => recordNaturalDims(item.id, e.currentTarget)}
             className="block h-auto w-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
           />
+          {item.mediaType === 'video' && (
+            <>
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full border border-[#FFE8B0]/85 bg-[#1C0B15]/70 text-[#FFE8B0] shadow-md">
+                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                </span>
+              </span>
+              <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#1C0B15]/82 px-2 py-0.5 font-sans text-[10px] font-semibold tabular-nums text-[#FFE8B0]">
+                <Film className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>{item.videoDurationSec ? formatVideoDuration(item.videoDurationSec) : 'Video'}</span>
+              </span>
+            </>
+          )}
           {meta && (
             <span className="absolute left-1.5 top-1.5 max-w-[82%] truncate rounded-md bg-[#1C0B15]/80 px-2 py-0.5 font-sans text-[10px] font-medium text-[#FFE8B0]">
               {ALBUM_MOMENT_MAP[meta.moment].shortLabel}
@@ -878,6 +912,26 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
             })}
           </div>
 
+          {onOpenTvMode && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenTvMode();
+              }}
+              aria-label="Open Live Venue TV Mode"
+              title="Live Venue TV / Projector Mode"
+              className={`inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 font-sans text-xs font-semibold whitespace-nowrap transition-colors ${
+                isSlideshow
+                  ? 'border-[#F3D5A6]/45 bg-[#F3D5A6]/15 text-[#FFE8BC] hover:bg-[#F3D5A6]/25'
+                  : 'border-[#8B1E3F]/30 bg-gradient-to-b from-[#FFFDF9] to-[#F7E8D8] text-[#691630] hover:border-[#8B1E3F]/55'
+              }`}
+            >
+              <Tv className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+              <span className="hidden sm:inline">TV Mode</span>
+            </button>
+          )}
+
           {safeAlbumUrl && (
             isSignedIn ? (
               <a
@@ -1025,6 +1079,23 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                       {opt.label}
                     </button>
                   ))}
+                  {videoCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideosOnly((v) => !v);
+                        setActiveIndex(0);
+                      }}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 font-sans text-[11px] font-semibold whitespace-nowrap ${
+                        videosOnly
+                          ? 'border-[#8B1E3F] bg-[#8B1E3F] text-white'
+                          : 'border-[#D8B48A]/55 bg-white text-[#7A1C38] hover:bg-[#FAF0E6]'
+                      }`}
+                    >
+                      <Film className="h-3 w-3" aria-hidden="true" />
+                      <span>Videos ({videoCount})</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Moment Filter Row (only shown once photos have manual moment tags) */}
@@ -1143,6 +1214,7 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                         setSelectedAuthor('all');
                         setSelectedMoment('all');
                         setSelectedOrientation('all');
+                        setVideosOnly(false);
                       }}
                       className="mt-4 min-h-[40px] cursor-pointer rounded-xl bg-[#8B1E3F] px-4 py-2 font-sans text-xs font-semibold text-white hover:bg-[#7A1C38]"
                     >
@@ -1316,14 +1388,55 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                 </button>
               )}
 
-              <img
-                key={currentPhoto.id}
-                src={currentPhoto.imageData}
-                alt={currentNote || `Reception memory by ${currentPhoto.uploaderName}`}
-                decoding="async"
-                onLoad={(e) => recordNaturalDims(currentPhoto.id, e.currentTarget)}
-                className="max-h-full max-w-full rounded-lg object-contain"
-              />
+              {currentPhoto.mediaType === 'video' &&
+              currentPhoto.driveFileId &&
+              playingVideoId === currentPhoto.id ? (
+                <iframe
+                  src={buildDriveVideoPreviewUrl(currentPhoto.driveFileId)}
+                  title={currentNote || `Video by ${currentPhoto.uploaderName}`}
+                  sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                  allow="autoplay; fullscreen"
+                  allowFullScreen
+                  className="h-full max-h-[60vh] w-full max-w-4xl rounded-xl border-0 bg-black"
+                />
+              ) : (
+                <div className="relative flex max-h-full max-w-full items-center justify-center">
+                  <img
+                    key={currentPhoto.id}
+                    src={currentPhoto.imageData}
+                    alt={
+                      currentNote ||
+                      `Reception ${currentPhoto.mediaType === 'video' ? 'video' : 'memory'} by ${currentPhoto.uploaderName}`
+                    }
+                    decoding="async"
+                    onLoad={(e) => recordNaturalDims(currentPhoto.id, e.currentTarget)}
+                    className="max-h-full max-w-full rounded-lg object-contain"
+                  />
+                  {currentPhoto.mediaType === 'video' && (
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      {currentPhoto.driveFileId ? (
+                        <button
+                          type="button"
+                          onClick={() => setPlayingVideoId(currentPhoto.id)}
+                          className="inline-flex min-h-[52px] cursor-pointer items-center gap-2 rounded-full border border-[#FFE8B0]/85 bg-[#1C0B15]/85 px-6 font-sans text-sm font-semibold text-[#FFE8B0] shadow-xl transition-transform hover:scale-105"
+                        >
+                          <Play className="h-5 w-5 fill-current" aria-hidden="true" />
+                          <span>
+                            Play Video
+                            {currentPhoto.videoDurationSec
+                              ? ` · ${formatVideoDuration(currentPhoto.videoDurationSec)}`
+                              : ''}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="rounded-full bg-[#1C0B15]/82 px-4 py-2 font-sans text-xs font-medium text-[#FFE8B0]">
+                          Video preview pending Drive link
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {filteredPhotos.length > 1 && (
                 <button
@@ -1445,18 +1558,20 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                         className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#D8B48A]/80 bg-[#FFF9F0] px-3 font-sans text-xs font-semibold text-[#7A1C38] hover:bg-[#F7E8D8]"
                       >
                         <ImageDown className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
-                        <span>Download</span>
+                        <span>{currentPhoto.mediaType === 'video' ? 'Cover' : 'Download'}</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={exporting}
-                        onClick={() => void onSaveFramed(currentPhoto)}
-                        title="Save keepsake Polaroid with exact aspect ratio"
-                        className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3 font-sans text-xs font-semibold text-white disabled:opacity-60"
-                      >
-                        <Download className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
-                        <span>Polaroid</span>
-                      </button>
+                      {currentPhoto.mediaType !== 'video' && (
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => void onSaveFramed(currentPhoto)}
+                          title="Save keepsake Polaroid with exact aspect ratio"
+                          className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-3 font-sans text-xs font-semibold text-white disabled:opacity-60"
+                        >
+                          <Download className="h-3.5 w-3.5 text-[#FFE8B0]" aria-hidden="true" />
+                          <span>Polaroid</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={exporting}
@@ -1543,13 +1658,36 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                   exit="exit"
                   className="absolute inset-0 flex items-center justify-center p-1 sm:p-2 [transform-style:preserve-3d]"
                 >
-                  <img
-                    src={currentPhoto.imageData}
-                    alt={currentNote || `Reception memory by ${currentPhoto.uploaderName}`}
-                    decoding="async"
-                    onLoad={(e) => recordNaturalDims(currentPhoto.id, e.currentTarget)}
-                    className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
-                  />
+                  <div className="relative flex max-h-full max-w-full items-center justify-center">
+                    <img
+                      src={currentPhoto.imageData}
+                      alt={currentNote || `Reception ${currentPhoto.mediaType === 'video' ? 'video' : 'memory'} by ${currentPhoto.uploaderName}`}
+                      decoding="async"
+                      onLoad={(e) => recordNaturalDims(currentPhoto.id, e.currentTarget)}
+                      className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
+                    />
+                    {currentPhoto.mediaType === 'video' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSlideshowPlaying(false);
+                          setViewMode('filmstrip');
+                          if (currentPhoto.driveFileId) {
+                            setPlayingVideoId(currentPhoto.id);
+                          }
+                        }}
+                        className="inline-flex min-h-[48px] cursor-pointer items-center gap-2 rounded-full border border-[#FFE8B0]/85 bg-[#1C0B15]/82 px-5 font-sans text-xs font-semibold text-[#FFE8B0] shadow-lg absolute"
+                      >
+                        <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <span>
+                          Watch Video
+                          {currentPhoto.videoDurationSec
+                            ? ` · ${formatVideoDuration(currentPhoto.videoDurationSec)}`
+                            : ''}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </motion.div>
               </AnimatePresence>
             </div>
@@ -1570,10 +1708,6 @@ export const FullAlbumModal: React.FC<FullAlbumModalProps> = ({
                   <span>
                     {safeIndex + 1} / {filteredPhotos.length} · {currentPhoto.uploaderName}
                     {currentPhoto.createdAtMs ? ` · ${formatAlbumTime(currentPhoto.createdAtMs)}` : ''}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2 py-0.5 text-[10px] text-[#FFE8B0]">
-                    <Shuffle className="h-2.5 w-2.5" aria-hidden="true" />
-                    <span>{activeTransition.label}</span>
                   </span>
                 </p>
               </div>

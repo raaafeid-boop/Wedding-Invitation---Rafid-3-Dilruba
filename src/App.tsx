@@ -106,12 +106,15 @@ import {
   PHOTO_WALL_MIN_URL_LENGTH,
   PHOTO_WALL_URL_PATTERN,
   PREFERRED_DRIVE_EMAIL,
+  RECEPTION_MEDIA_TYPE_PATTERN,
   RECEPTION_PHOTO_AI_DESC_MAX_LENGTH,
   RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH,
   RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH,
   RECEPTION_PHOTO_MAX_CAPTION_LENGTH,
   RECEPTION_PHOTO_MAX_NAME_LENGTH,
   RECEPTION_PHOTO_MAX_REASON_LENGTH,
+  RECEPTION_VIDEO_MAX_DURATION_SEC,
+  RECEPTION_VIDEO_MIME_PATTERN,
   resolveGoogleRedirectResult,
   setGoogleDriveSessionMetadata,
   signInWithGoogle,
@@ -132,9 +135,16 @@ import {
   setWebAudioVolume,
 } from './utils/sound';
 import { ALBUM_MOMENT_MAP, type AlbumMomentId } from './utils/albumCurator';
+import {
+  isSafeVoiceMimeType,
+  isSafeVoiceNoteDataUrl,
+  sanitizeVoiceDurationSec,
+  type VoiceNoteDraft,
+} from './utils/voiceNote';
+import { VenueTvModeModal } from './components/VenueTvModeModal';
 
 const MAX_FLOATING_LANTERNS = 14;
-const INITIAL_VOLUME = 0.3;
+const INITIAL_VOLUME = 0.1;
 const PART1_MAX_VOLUME = 1;
 const REUNION_MAX_VOLUME = 1;
 
@@ -257,6 +267,9 @@ export default function App() {
   );
   const [lanternsVisible, setLanternsVisible] = useState(true);
   const [lightsOff, setLightsOff] = useState(false);
+  const [tvModeOpen, setTvModeOpen] = useState(false);
+  const [likedBlessingIds, setLikedBlessingIds] = useState<Set<string>>(() => new Set());
+  const checkedLikeDocIdsRef = useRef<Set<string>>(new Set());
   const [fireworksFinaleKey, setFireworksFinaleKey] = useState(0);
   const [rainConfettiKey, setRainConfettiKey] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -1227,12 +1240,25 @@ export default function App() {
             colorIndex?: number;
             heartCount?: number;
             lastHeartAt?: { toMillis?: () => number } | null;
+            audioData?: unknown;
+            audioDurationSec?: unknown;
+            audioMimeType?: unknown;
             createdAt?: { toMillis?: () => number } | null;
           };
           const safeHeartCount =
             typeof data.heartCount === 'number' && Number.isFinite(data.heartCount)
               ? Math.max(0, Math.floor(data.heartCount))
               : 0;
+          const safeAudioData = isSafeVoiceNoteDataUrl(data.audioData)
+            ? data.audioData
+            : undefined;
+          const safeAudioDurationSec = safeAudioData
+            ? sanitizeVoiceDurationSec(data.audioDurationSec)
+            : undefined;
+          const safeAudioMimeType =
+            safeAudioData && isSafeVoiceMimeType(data.audioMimeType)
+              ? data.audioMimeType
+              : undefined;
           return {
             id: docSnap.id,
             text: data.text ?? '',
@@ -1244,6 +1270,9 @@ export default function App() {
             createdAtMs: data.createdAt?.toMillis ? data.createdAt.toMillis() : Date.now(),
             heartCount: safeHeartCount,
             lastHeartAtMs: data.lastHeartAt?.toMillis ? data.lastHeartAt.toMillis() : 0,
+            audioData: safeAudioData,
+            audioDurationSec: safeAudioDurationSec,
+            audioMimeType: safeAudioMimeType,
           };
         });
 
@@ -1329,6 +1358,9 @@ export default function App() {
               aiTitle?: unknown;
               aiMood?: unknown;
               aiDescription?: unknown;
+              mediaType?: unknown;
+              videoDurationSec?: unknown;
+              videoMimeType?: unknown;
               createdAt?: { toMillis?: () => number } | null;
             };
             const rawImage = typeof data.imageData === 'string' ? data.imageData : '';
@@ -1352,6 +1384,22 @@ export default function App() {
             const rawAiDescription =
               typeof data.aiDescription === 'string' && data.aiDescription.trim()
                 ? data.aiDescription.trim().slice(0, RECEPTION_PHOTO_AI_DESC_MAX_LENGTH)
+                : undefined;
+            const rawMediaType =
+              typeof data.mediaType === 'string' && RECEPTION_MEDIA_TYPE_PATTERN.test(data.mediaType)
+                ? (data.mediaType as 'image' | 'video')
+                : undefined;
+            const rawVideoDurationSec =
+              typeof data.videoDurationSec === 'number' &&
+              Number.isInteger(data.videoDurationSec) &&
+              data.videoDurationSec >= 0 &&
+              data.videoDurationSec <= RECEPTION_VIDEO_MAX_DURATION_SEC
+                ? data.videoDurationSec
+                : undefined;
+            const rawVideoMimeType =
+              typeof data.videoMimeType === 'string' &&
+              RECEPTION_VIDEO_MIME_PATTERN.test(data.videoMimeType)
+                ? data.videoMimeType
                 : undefined;
             return {
               id: docSnap.id,
@@ -1383,6 +1431,9 @@ export default function App() {
               aiTitle: rawAiTitle,
               aiMood: rawAiMood,
               aiDescription: rawAiDescription,
+              mediaType: rawMediaType,
+              videoDurationSec: rawVideoDurationSec,
+              videoMimeType: rawVideoMimeType,
             };
           })
           .filter((item) => isSafeStoredPhotoData(item.imageData));
@@ -1449,6 +1500,9 @@ export default function App() {
           colorIndex: w.colorIndex,
           heartCount: w.heartCount ?? 0,
           lastHeartAtMs: w.lastHeartAtMs ?? 0,
+          audioData: w.audioData,
+          audioDurationSec: w.audioDurationSec,
+          audioMimeType: w.audioMimeType,
           enterDelayMs: idx * 120,
         }))
       );
@@ -1519,6 +1573,9 @@ export default function App() {
           colorIndex: match.colorIndex,
           heartCount: nextCount,
           lastHeartAtMs: nextHeartAt,
+          audioData: match.audioData,
+          audioDurationSec: match.audioDurationSec,
+          audioMimeType: match.audioMimeType,
           pulseKey: shouldPulse ? b.pulseKey + 1 : b.pulseKey,
         };
       });
@@ -1538,6 +1595,9 @@ export default function App() {
               colorIndex: w.colorIndex,
               heartCount: w.heartCount ?? 0,
               lastHeartAtMs: w.lastHeartAtMs ?? 0,
+              audioData: w.audioData,
+              audioDurationSec: w.audioDurationSec,
+              audioMimeType: w.audioMimeType,
               enterDelayMs: 0,
             },
           ];
@@ -1555,6 +1615,9 @@ export default function App() {
           colorIndex: w.colorIndex,
           heartCount: w.heartCount ?? 0,
           lastHeartAtMs: w.lastHeartAtMs ?? 0,
+          audioData: w.audioData,
+          audioDurationSec: w.audioDurationSec,
+          audioMimeType: w.audioMimeType,
           enterDelayMs: idx * 90,
         }));
       }
@@ -1660,8 +1723,41 @@ export default function App() {
     []
   );
 
+  // Clear per-user liked-blessing cache when signed-in account changes
+  useEffect(() => {
+    checkedLikeDocIdsRef.current.clear();
+    setLikedBlessingIds(new Set());
+  }, [user?.uid]);
+
+  const handleCheckBlessingLiked = useCallback(async (blessingDocId: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || !blessingDocId) return;
+    if (checkedLikeDocIdsRef.current.has(blessingDocId)) return;
+    checkedLikeDocIdsRef.current.add(blessingDocId);
+    try {
+      const likeSnap = await getDoc(
+        doc(db, 'blessings', blessingDocId, 'likes', currentUser.uid)
+      );
+      if (likeSnap.exists()) {
+        setLikedBlessingIds((prev) => {
+          if (prev.has(blessingDocId)) return prev;
+          const next = new Set(prev);
+          next.add(blessingDocId);
+          return next;
+        });
+      }
+    } catch {
+      checkedLikeDocIdsRef.current.delete(blessingDocId);
+    }
+  }, []);
+
   const handleSendWish = useCallback(
-    async (text: string, sender: string, phone?: string): Promise<SentBlessingReceipt | void> => {
+    async (
+      text: string,
+      sender: string,
+      phone?: string,
+      voiceNote?: VoiceNoteDraft | null
+    ): Promise<SentBlessingReceipt | void> => {
       const cleanSender = sender.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
       if (!cleanSender) {
         const missingSenderErr = new Error('Please enter your name before sending a blessing.') as Error & {
@@ -1718,6 +1814,16 @@ export default function App() {
         authorId: currentUser.uid,
         createdAt: serverTimestamp(),
       };
+      if (
+        voiceNote &&
+        isSafeVoiceNoteDataUrl(voiceNote.audioData) &&
+        isSafeVoiceMimeType(voiceNote.audioMimeType)
+      ) {
+        const safeDuration = sanitizeVoiceDurationSec(voiceNote.audioDurationSec) ?? 1;
+        payload.audioData = voiceNote.audioData;
+        payload.audioDurationSec = safeDuration;
+        payload.audioMimeType = voiceNote.audioMimeType;
+      }
 
       try {
         const docRef = await addDoc(collection(db, 'blessings'), payload);
@@ -1771,12 +1877,23 @@ export default function App() {
 
     const path = `blessings/${blessingDocId}`;
     const blessingRef = doc(db, 'blessings', blessingDocId);
+    const likeRef = doc(db, 'blessings', blessingDocId, 'likes', currentUser.uid);
 
     try {
       await runTransaction(db, async (transaction) => {
-        const snap = await transaction.get(blessingRef);
+        const [snap, likeSnap] = await Promise.all([
+          transaction.get(blessingRef),
+          transaction.get(likeRef),
+        ]);
         if (!snap.exists()) {
           throw new Error('Blessing lantern is no longer available.');
+        }
+        if (likeSnap.exists()) {
+          const alreadyErr = new Error(
+            'You already sent a heart shimmer to this blessing.'
+          ) as Error & { code?: string };
+          alreadyErr.code = 'blessing/already-liked';
+          throw alreadyErr;
         }
         const data = snap.data() as { heartCount?: unknown };
         const currentCount =
@@ -1785,15 +1902,35 @@ export default function App() {
           data.heartCount >= 0
             ? data.heartCount
             : 0;
+        transaction.set(likeRef, {
+          userId: currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
         transaction.update(blessingRef, {
           heartCount: currentCount + 1,
           lastHeartAt: serverTimestamp(),
         });
       });
 
+      checkedLikeDocIdsRef.current.add(blessingDocId);
+      setLikedBlessingIds((prev) => {
+        const next = new Set(prev);
+        next.add(blessingDocId);
+        return next;
+      });
       primeWebAudio();
       playRomanticSparkChime(soundEnabledRef.current, Math.floor(Math.random() * 5));
     } catch (error) {
+      const code = (error as { code?: string })?.code ?? '';
+      if (code === 'blessing/already-liked') {
+        checkedLikeDocIdsRef.current.add(blessingDocId);
+        setLikedBlessingIds((prev) => {
+          const next = new Set(prev);
+          next.add(blessingDocId);
+          return next;
+        });
+        throw error;
+      }
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
   }, []);
@@ -1994,8 +2131,13 @@ export default function App() {
           query(collection(db, 'photos'), orderBy('createdAt', 'desc'), limit(100))
         );
         const unlinkedDocs = snapshot.docs.filter((docSnap) => {
-          const data = docSnap.data() as { driveFileId?: unknown; imageData?: unknown };
+          const data = docSnap.data() as {
+            driveFileId?: unknown;
+            imageData?: unknown;
+            mediaType?: unknown;
+          };
           return (
+            data.mediaType !== 'video' &&
             !isSafeDriveFileId(data.driveFileId) &&
             typeof data.imageData === 'string' &&
             isSafeStoredPhotoData(data.imageData)
@@ -2168,8 +2310,13 @@ export default function App() {
         query(collection(db, 'photos'), orderBy('createdAt', 'desc'), limit(100))
       );
       const pending = snapshot.docs.filter((docSnap) => {
-        const data = docSnap.data() as { driveFileId?: unknown; imageData?: unknown };
+        const data = docSnap.data() as {
+          driveFileId?: unknown;
+          imageData?: unknown;
+          mediaType?: unknown;
+        };
         return (
+          data.mediaType !== 'video' &&
           !isSafeDriveFileId(data.driveFileId) &&
           typeof data.imageData === 'string' &&
           isSafeStoredPhotoData(data.imageData)
@@ -2382,6 +2529,7 @@ export default function App() {
 
     const unsynced = photos.filter(
       (p) =>
+        p.mediaType !== 'video' &&
         !isSafeDriveFileId(p.driveFileId) &&
         isSafeStoredPhotoData(p.imageData) &&
         !driveSyncInFlightIdsRef.current.has(p.id) &&
@@ -2480,19 +2628,39 @@ export default function App() {
       uploaderName: string;
       moment?: AlbumMomentId | null;
       originalFile?: File | null;
+      mediaType?: 'image' | 'video';
+      videoDurationSec?: number;
+      videoMimeType?: string;
     }): Promise<{ uploadedOriginalToDrive?: boolean; driveViewUrl?: string; driveError?: string }> => {
       const currentUser = auth.currentUser;
       if (!currentUser || !currentUser.emailVerified) {
-        throw new Error('Please sign in with Google to post photos.');
+        throw new Error('Please sign in with Google to post photos or videos.');
       }
       if (!isSafeStoredPhotoData(payload.imageData)) {
-        throw new Error('Invalid or oversized photo data.');
+        throw new Error('Invalid or oversized preview data.');
       }
       const cleanName = payload.uploaderName.trim().slice(0, RECEPTION_PHOTO_MAX_NAME_LENGTH);
       if (!cleanName) {
         throw new Error('Display name is required.');
       }
       const cleanCaption = payload.caption.trim().slice(0, RECEPTION_PHOTO_MAX_CAPTION_LENGTH);
+      const isVideo = payload.mediaType === 'video';
+      const safeDurationSec =
+        isVideo &&
+        typeof payload.videoDurationSec === 'number' &&
+        Number.isFinite(payload.videoDurationSec)
+          ? Math.min(
+              RECEPTION_VIDEO_MAX_DURATION_SEC,
+              Math.max(0, Math.round(payload.videoDurationSec))
+            )
+          : undefined;
+      const safeVideoMime =
+        isVideo &&
+        typeof payload.videoMimeType === 'string' &&
+        RECEPTION_VIDEO_MIME_PATTERN.test(payload.videoMimeType)
+          ? payload.videoMimeType
+          : undefined;
+
       const path = 'photos';
       const photoRef = doc(collection(db, path));
       const driveToken = getGoogleDriveAccessToken();
@@ -2505,21 +2673,30 @@ export default function App() {
           payload.originalFile.size > 0
       );
 
-      // Lock this photo ID BEFORE writing to Firestore so the auto-sync effect
-      // does not race and upload the compressed preview instead of the full original.
       if (usePermanentBridge || canUploadOriginalViaOAuth) {
         driveSyncInFlightIdsRef.current.add(photoRef.id);
       }
 
+      const createPayload: Record<string, unknown> = {
+        imageData: payload.imageData,
+        caption: cleanCaption,
+        uploaderName: cleanName,
+        authorId: currentUser.uid,
+        heartCount: 0,
+        createdAt: serverTimestamp(),
+      };
+      if (isVideo) {
+        createPayload.mediaType = 'video';
+        if (safeDurationSec !== undefined) {
+          createPayload.videoDurationSec = safeDurationSec;
+        }
+        if (safeVideoMime) {
+          createPayload.videoMimeType = safeVideoMime;
+        }
+      }
+
       try {
-        await setDoc(photoRef, {
-          imageData: payload.imageData,
-          caption: cleanCaption,
-          uploaderName: cleanName,
-          authorId: currentUser.uid,
-          heartCount: 0,
-          createdAt: serverTimestamp(),
-        });
+        await setDoc(photoRef, createPayload);
       } catch (error) {
         if (usePermanentBridge || canUploadOriginalViaOAuth) {
           driveSyncInFlightIdsRef.current.delete(photoRef.id);
@@ -2545,29 +2722,43 @@ export default function App() {
             aiUpdatedAt: serverTimestamp(),
           });
         } catch {
-          // Non-fatal: photo is already live
+          // Non-fatal: photo/video is already live
         }
       }
 
       // Priority 1: Permanent 24/7 Google Apps Script bridge (works for EVERY guest & admin, no reconnect!)
       if (usePermanentBridge) {
         try {
-          setDriveBackupStatus('Uploading photo to Google Drive...');
+          setDriveBackupStatus(
+            isVideo ? 'Uploading video to Google Drive...' : 'Uploading photo to Google Drive...'
+          );
           const hasOriginal = Boolean(payload.originalFile && payload.originalFile.size > 0);
-          const MAX_DIRECT_ORIGINAL_BYTES = 5 * 1024 * 1024;
+          const MAX_DIRECT_ORIGINAL_BYTES = isVideo ? 18 * 1024 * 1024 : 5 * 1024 * 1024;
           let uploadBlob: Blob;
           let uploadQuality: 'original' | 'preview';
           let uploadName = payload.originalFile?.name;
 
-          if (hasOriginal && payload.originalFile && payload.originalFile.size <= MAX_DIRECT_ORIGINAL_BYTES) {
+          if (isVideo) {
+            if (!hasOriginal || !payload.originalFile) {
+              throw new Error('Missing video file for Google Drive upload.');
+            }
+            if (payload.originalFile.size > MAX_DIRECT_ORIGINAL_BYTES) {
+              throw new Error('Video exceeds the 18 MB permanent Drive upload limit.');
+            }
+            uploadBlob = payload.originalFile;
+            uploadQuality = 'original';
+          } else if (
+            hasOriginal &&
+            payload.originalFile &&
+            payload.originalFile.size <= MAX_DIRECT_ORIGINAL_BYTES
+          ) {
             uploadBlob = payload.originalFile;
             uploadQuality = 'original';
           } else if (hasOriginal && payload.originalFile) {
-            // Very large phone originals (> 5 MB) often hit upload proxy limits —
-            // save a crisp 2048px JPEG copy automatically so Drive never misses the shot.
             try {
               uploadBlob = await compressPhotoHighQualityBlob(payload.originalFile);
-              uploadName = (payload.originalFile.name || 'reception-photo').replace(/\.[^.]+$/, '') + '.jpg';
+              uploadName =
+                (payload.originalFile.name || 'reception-photo').replace(/\.[^.]+$/, '') + '.jpg';
               uploadQuality = 'original';
             } catch {
               uploadBlob = dataUrlToBlob(payload.imageData);
@@ -2590,6 +2781,7 @@ export default function App() {
           } catch (firstErr) {
             const firstMsg = firstErr instanceof Error ? firstErr.message : '';
             const isSizeIssue =
+              !isVideo &&
               /413|too large|oversized|payload/i.test(firstMsg) &&
               uploadQuality === 'original';
             if (!isSizeIssue) {
@@ -2622,14 +2814,21 @@ export default function App() {
               }
             }
           }
-          if (currentUser.email === ADMIN_EMAIL) {
+
+          // Attach verified Drive link (Admin via Tier 4, Original Uploader once via Tier 4b)
+          try {
             await updateDoc(photoRef, {
               driveFileId: uploaded.fileId,
               driveViewUrl: uploaded.webViewLink,
             });
+          } catch {
+            // Non-fatal: link can still be synced later from Drive
           }
+
           setDriveBackupStatus(
-            uploadQuality === 'original'
+            isVideo
+              ? 'Video uploaded to public Google Drive folder.'
+              : uploadQuality === 'original'
               ? 'Full-quality photo uploaded to public Google Drive folder.'
               : 'Photo uploaded to public Google Drive folder.'
           );
@@ -2641,6 +2840,8 @@ export default function App() {
           const msg =
             bridgeErr instanceof Error && bridgeErr.message
               ? bridgeErr.message
+              : isVideo
+              ? 'Could not upload video to Google Drive.'
               : 'Could not upload photo to Google Drive.';
           setDriveBackupStatus(`Drive upload failed: ${msg}`);
           return {
@@ -4357,6 +4558,8 @@ export default function App() {
           items={floatingBlessings}
           visible={lanternsVisible}
           lightsOff={lightsOff}
+          likedDocIds={likedBlessingIds}
+          onCheckLiked={handleCheckBlessingLiked}
           onTouchLantern={handleTouchLantern}
           onReactLantern={handleReactToBlessing}
         />
@@ -5210,6 +5413,7 @@ export default function App() {
                   user={user}
                   authReady={authReady}
                   onSendWish={handleSendWish}
+                  onOpenTvMode={() => setTvModeOpen(true)}
                   onPreviewKeepsake={handlePreviewKeepsake}
                   onLaunchSkyLantern={handleLaunchSkyLantern}
                   onDeleteWish={handleDeleteWish}
@@ -5294,6 +5498,12 @@ export default function App() {
         blessing={activeKeepsake}
         onClose={handleCloseKeepsake}
         onLaunchLantern={handleLaunchSkyLantern}
+      />
+      <VenueTvModeModal
+        open={tvModeOpen}
+        photos={photos}
+        wishes={sharedWishes}
+        onClose={() => setTvModeOpen(false)}
       />
 
       {/* Pre-mounted background music tracks for fastest autoplay & mobile unlock */}

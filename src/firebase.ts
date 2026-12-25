@@ -16,6 +16,17 @@ export const ADMIN_EMAIL = 'raaafeid@gmail.com';
 export const BLESSING_MAX_TEXT_LENGTH = 500;
 export const BLESSING_MAX_SENDER_LENGTH = 24;
 export const BLESSING_COLOR_COUNT = 6;
+export const BLESSING_AUDIO_MIN_DATA_LENGTH = 100;
+export const BLESSING_AUDIO_MAX_DATA_LENGTH = 240000;
+export const BLESSING_AUDIO_MAX_DURATION_SEC = 60;
+export const BLESSING_AUDIO_MIME_PATTERN =
+  /^(audio\/webm|audio\/mp4|audio\/ogg|audio\/mpeg)$/;
+export const BLESSING_AUDIO_DATA_PREFIXES = [
+  'data:audio/webm;base64,',
+  'data:audio/mp4;base64,',
+  'data:audio/ogg;base64,',
+  'data:audio/mpeg;base64,',
+] as const;
 export const GUEST_MAX_NAME_LENGTH = 60;
 export const GUEST_MAX_EMAIL_LENGTH = 120;
 export const GUEST_MAX_PHONE_LENGTH = 24;
@@ -44,6 +55,10 @@ export const RECEPTION_PHOTO_AI_MOMENT_PATTERN =
 export const RECEPTION_PHOTO_AI_TITLE_MAX_LENGTH = 72;
 export const RECEPTION_PHOTO_AI_MOOD_MAX_LENGTH = 24;
 export const RECEPTION_PHOTO_AI_DESC_MAX_LENGTH = 240;
+export const RECEPTION_MEDIA_TYPE_PATTERN = /^(image|video)$/;
+export const RECEPTION_VIDEO_MIME_PATTERN =
+  /^(video\/mp4|video\/webm|video\/quicktime|video\/x-m4v|video\/3gpp|video\/ogg)$/;
+export const RECEPTION_VIDEO_MAX_DURATION_SEC = 600;
 
 export const PREFERRED_DRIVE_EMAIL = 'Dilrubarafid@gmail.com';
 export const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';

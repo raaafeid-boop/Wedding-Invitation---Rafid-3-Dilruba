@@ -34,9 +34,24 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.token.email == 'raaafeid@gmail.com';
     }
 
+    function blessingHeartCount(data) {
+      return (('heartCount' in data) && (data.heartCount is int)) ? data.heartCount : 0;
+    }
+
     function isValidBlessing(data) {
       return data.keys().hasAll(['text', 'sender', 'colorIndex', 'authorId', 'createdAt'])
-        && data.keys().hasOnly(['text', 'sender', 'colorIndex', 'authorId', 'createdAt', 'heartCount', 'lastHeartAt'])
+        && data.keys().hasOnly([
+          'text',
+          'sender',
+          'colorIndex',
+          'authorId',
+          'createdAt',
+          'heartCount',
+          'lastHeartAt',
+          'audioData',
+          'audioDurationSec',
+          'audioMimeType'
+        ])
         && data.text is string
         && data.text.size() >= 1
         && data.text.size() <= 500
@@ -50,7 +65,38 @@ service cloud.firestore {
         && isValidId(data.authorId)
         && data.createdAt is timestamp
         && (!('heartCount' in data) || (data.heartCount is int && data.heartCount >= 0 && data.heartCount <= 1000000))
-        && (!('lastHeartAt' in data) || data.lastHeartAt is timestamp);
+        && (!('lastHeartAt' in data) || data.lastHeartAt is timestamp)
+        && (!('audioData' in data) || (
+          data.audioData is string
+          && data.audioData.size() >= 100
+          && data.audioData.size() <= 240000
+          && (
+            data.audioData[0:23] == 'data:audio/webm;base64,'
+            || data.audioData[0:22] == 'data:audio/mp4;base64,'
+            || data.audioData[0:22] == 'data:audio/ogg;base64,'
+            || data.audioData[0:23] == 'data:audio/mpeg;base64,'
+          )
+        ))
+        && (!('audioDurationSec' in data) || (
+          data.audioDurationSec is int
+          && data.audioDurationSec >= 1
+          && data.audioDurationSec <= 60
+        ))
+        && (!('audioMimeType' in data) || (
+          data.audioMimeType is string
+          && data.audioMimeType.size() >= 9
+          && data.audioMimeType.size() <= 16
+          && data.audioMimeType.matches('^(audio/webm|audio/mp4|audio/ogg|audio/mpeg)$')
+        ));
+    }
+
+    function isValidBlessingLike(data) {
+      return data.keys().hasAll(['userId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'createdAt'])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.createdAt is timestamp;
     }
 
     function isValidGuest(data) {
@@ -108,7 +154,10 @@ service cloud.firestore {
           'aiTitle',
           'aiMood',
           'aiDescription',
-          'aiUpdatedAt'
+          'aiUpdatedAt',
+          'mediaType',
+          'videoDurationSec',
+          'videoMimeType'
         ])
         && data.imageData is string
         && data.imageData.size() >= 100
@@ -161,7 +210,23 @@ service cloud.firestore {
           && data.aiDescription.size() >= 1
           && data.aiDescription.size() <= 240
         ))
-        && (!('aiUpdatedAt' in data) || data.aiUpdatedAt is timestamp);
+        && (!('aiUpdatedAt' in data) || data.aiUpdatedAt is timestamp)
+        && (!('mediaType' in data) || (
+          data.mediaType is string
+          && data.mediaType.size() == 5
+          && data.mediaType.matches('^(image|video)$')
+        ))
+        && (!('videoDurationSec' in data) || (
+          data.videoDurationSec is int
+          && data.videoDurationSec >= 0
+          && data.videoDurationSec <= 600
+        ))
+        && (!('videoMimeType' in data) || (
+          data.videoMimeType is string
+          && data.videoMimeType.size() >= 9
+          && data.videoMimeType.size() <= 24
+          && data.videoMimeType.matches('^(video/mp4|video/webm|video/quicktime|video/x-m4v|video/3gpp|video/ogg)$')
+        ));
     }
 
     match /blessings/{blessingId} {
@@ -187,11 +252,32 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && 'heartCount' in incoming()
         && 'lastHeartAt' in incoming()
-        && incoming().heartCount == ((('heartCount' in existing()) && (existing().heartCount is int)) ? existing().heartCount : 0) + 1
+        && incoming().heartCount == blessingHeartCount(existing()) + 1
         && incoming().lastHeartAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['heartCount', 'lastHeartAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['heartCount', 'lastHeartAt'])
+        && !exists(/databases/$(database)/documents/blessings/$(blessingId)/likes/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/blessings/$(blessingId)/likes/$(request.auth.uid));
 
       allow delete: if isAdmin() && isValidId(blessingId);
+
+      match /likes/{userId} {
+        // Strict one-like-per-verified-user-per-blessing marker (readable only by the liker or admin)
+        allow get: if isValidId(blessingId) && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(blessingId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && isValidBlessingLike(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/blessings/$(blessingId))
+          && !exists(/databases/$(database)/documents/blessings/$(blessingId)/likes/$(userId))
+          && blessingHeartCount(getAfter(/databases/$(database)/documents/blessings/$(blessingId)).data) == blessingHeartCount(get(/databases/$(database)/documents/blessings/$(blessingId)).data) + 1;
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(blessingId) && isValidId(userId);
+      }
     }
 
     match /guests/{guestId} {
@@ -303,6 +389,16 @@ service cloud.firestore {
           // Tier 4: Admin-only linking of the dedicated Google Drive archive copy
           || (
             isAdmin()
+            && 'driveFileId' in incoming()
+            && 'driveViewUrl' in incoming()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveViewUrl'])
+          )
+          // Tier 4b: Original uploader attaching the verified Google Drive link once (write-once)
+          || (
+            isVerifiedUser()
+            && existing().authorId == request.auth.uid
+            && !('driveFileId' in existing())
+            && !('driveViewUrl' in existing())
             && 'driveFileId' in incoming()
             && 'driveViewUrl' in incoming()
             && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileId', 'driveViewUrl'])

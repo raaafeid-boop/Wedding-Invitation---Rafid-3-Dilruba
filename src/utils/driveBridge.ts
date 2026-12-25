@@ -25,6 +25,7 @@ export interface DriveBridgeListItem {
 }
 
 const MAX_BRIDGE_ORIGINAL_BYTES = 18 * 1024 * 1024;
+export const MAX_BRIDGE_VIDEO_BYTES = 18 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -33,11 +34,22 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/heif',
   'image/gif',
   'image/avif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/3gpp',
+  'video/ogg',
 ]);
 
 function inferMimeType(blob: Blob, fileName?: string): string {
   const lower = (blob.type || '').toLowerCase();
-  const normalized = lower === 'image/jpg' ? 'image/jpeg' : lower;
+  const normalized =
+    lower === 'image/jpg'
+      ? 'image/jpeg'
+      : lower === 'video/mov'
+      ? 'video/quicktime'
+      : lower;
   if (ALLOWED_MIME_TYPES.has(normalized)) return normalized;
   const ext = (fileName || '').split('.').pop()?.toLowerCase() ?? '';
   if (ext === 'png') return 'image/png';
@@ -45,12 +57,18 @@ function inferMimeType(blob: Blob, fileName?: string): string {
   if (ext === 'heic' || ext === 'heif') return 'image/heic';
   if (ext === 'gif') return 'image/gif';
   if (ext === 'avif') return 'image/avif';
+  if (ext === 'mp4') return 'video/mp4';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mov') return 'video/quicktime';
+  if (ext === 'm4v') return 'video/x-m4v';
+  if (ext === '3gp' || ext === '3gpp') return 'video/3gpp';
+  if (ext === 'ogv') return 'video/ogg';
   return 'image/jpeg';
 }
 
 function getHttpErrorFallback(status: number, fallback: string): string {
   if (status === 413) {
-    return 'Photo file is too large for the upload route (413).';
+    return 'File is too large for the upload route (413).';
   }
   if (status === 401) {
     return 'Please sign in with Google again before uploading.';
@@ -68,6 +86,7 @@ function getHttpErrorFallback(status: number, fallback: string): string {
 }
 
 function sanitizeUploadName(uploaderName: string, photoId: string, mimeType: string, quality: 'original' | 'preview'): string {
+  const isVideo = mimeType.startsWith('video/');
   const safeUploader = uploaderName
     .trim()
     .replace(/[^a-zA-Z0-9\s\-_]/g, '')
@@ -84,10 +103,23 @@ function sanitizeUploadName(uploaderName: string, photoId: string, mimeType: str
       ? 'gif'
       : mimeType === 'image/avif'
       ? 'avif'
+      : mimeType === 'video/webm'
+      ? 'webm'
+      : mimeType === 'video/quicktime'
+      ? 'mov'
+      : mimeType === 'video/x-m4v'
+      ? 'm4v'
+      : mimeType === 'video/3gpp'
+      ? '3gp'
+      : mimeType === 'video/ogg'
+      ? 'ogv'
+      : isVideo
+      ? 'mp4'
       : 'jpg';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const shortId = photoId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 20);
-  return `reception-${safeUploader}-${stamp}-${shortId}-${quality}.${ext}`;
+  const prefix = isVideo ? 'reception-video' : 'reception';
+  return `${prefix}-${safeUploader}-${stamp}-${shortId}-${quality}.${ext}`;
 }
 
 export function blobToBase64(blob: Blob): Promise<string> {
@@ -283,6 +315,12 @@ const ALLOWED_MIME = [
   'image/heif',
   'image/gif',
   'image/avif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/3gpp',
+  'video/ogg',
 ];
 
 function getOrCreateFolder_() {
@@ -329,11 +367,11 @@ function doPost(e) {
     if (action === 'upload') {
       const mimeType = String(data.mimeType || 'image/jpeg').toLowerCase();
       if (ALLOWED_MIME.indexOf(mimeType) === -1) {
-        return jsonOut_({ ok: false, error: 'Unsupported image format.' });
+        return jsonOut_({ ok: false, error: 'Unsupported photo or video format.' });
       }
       const b64 = String(data.base64Data || '');
       if (b64.length < 100 || b64.length > 25000000) {
-        return jsonOut_({ ok: false, error: 'Invalid or oversized image.' });
+        return jsonOut_({ ok: false, error: 'Invalid or oversized file.' });
       }
       const fileName = String(data.fileName || 'reception-photo.jpg')
         .replace(/[^a-zA-Z0-9._\\-]/g, '-')

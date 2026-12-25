@@ -15,7 +15,7 @@ const MAX_UPLOAD_BASE64_LENGTH = 25_000_000;
 const MIN_UPLOAD_BASE64_LENGTH = 100;
 const MAX_PHOTO_ID_LIST = 100;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_UPLOADS = 20;
+const RATE_LIMIT_MAX_UPLOADS = 40;
 
 const PHOTO_ID_RE = /^[a-zA-Z0-9_\-]{1,128}$/;
 const DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_\-]{10,100}$/;
@@ -29,6 +29,12 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/heif',
   'image/gif',
   'image/avif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/3gpp',
+  'video/ogg',
 ]);
 
 interface FirebaseClientConfig {
@@ -99,6 +105,7 @@ function isSafeDriveFileId(value: unknown): value is string {
 }
 
 function sanitizeFileName(raw: unknown, mimeType: string): string {
+  const isVideo = mimeType.startsWith('video/');
   const fallbackExt =
     mimeType === 'image/png'
       ? 'png'
@@ -110,13 +117,26 @@ function sanitizeFileName(raw: unknown, mimeType: string): string {
       ? 'gif'
       : mimeType === 'image/avif'
       ? 'avif'
+      : mimeType === 'video/webm'
+      ? 'webm'
+      : mimeType === 'video/quicktime'
+      ? 'mov'
+      : mimeType === 'video/x-m4v'
+      ? 'm4v'
+      : mimeType === 'video/3gpp'
+      ? '3gp'
+      : mimeType === 'video/ogg'
+      ? 'ogv'
+      : isVideo
+      ? 'mp4'
       : 'jpg';
+  const prefix = isVideo ? 'reception-video' : 'reception-photo';
   if (typeof raw !== 'string') {
-    return `reception-photo-${crypto.randomUUID().slice(0, 8)}.${fallbackExt}`;
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}.${fallbackExt}`;
   }
   const base = path.basename(raw).replace(/[^a-zA-Z0-9._\-]/g, '-').slice(0, 110);
   if (!base || base === '.' || base === '..') {
-    return `reception-photo-${crypto.randomUUID().slice(0, 8)}.${fallbackExt}`;
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}.${fallbackExt}`;
   }
   return base;
 }
@@ -324,7 +344,12 @@ async function startServer(): Promise<void> {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const photoId = typeof body.photoId === 'string' ? body.photoId.trim() : '';
     const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
-    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const mimeType =
+      rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : rawMime === 'video/mov'
+        ? 'video/quicktime'
+        : rawMime;
     const base64Data = typeof body.base64Data === 'string' ? body.base64Data.trim() : '';
     const uploaderName =
       typeof body.uploaderName === 'string' ? body.uploaderName.trim().slice(0, 40) : 'Guest';
@@ -333,12 +358,12 @@ async function startServer(): Promise<void> {
     const quality = body.quality === 'preview' ? 'preview' : 'original';
 
     if (!PHOTO_ID_RE.test(photoId)) {
-      res.status(400).json({ error: 'Invalid photo identifier.' });
+      res.status(400).json({ error: 'Invalid media identifier.' });
       return;
     }
     if (!ALLOWED_MIME_TYPES.has(mimeType)) {
       console.error('[drive-bridge:upload] rejected unsupported mime:', mimeType || '(empty)');
-      res.status(400).json({ error: `Unsupported image format (${mimeType || 'unknown'}).` });
+      res.status(400).json({ error: `Unsupported photo or video format (${mimeType || 'unknown'}).` });
       return;
     }
     if (
@@ -346,7 +371,7 @@ async function startServer(): Promise<void> {
       base64Data.length > MAX_UPLOAD_BASE64_LENGTH ||
       !BASE64_RE.test(base64Data)
     ) {
-      res.status(400).json({ error: 'Invalid or oversized image payload.' });
+      res.status(400).json({ error: 'Invalid or oversized photo/video payload.' });
       return;
     }
 

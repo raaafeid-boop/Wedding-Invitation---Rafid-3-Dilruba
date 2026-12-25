@@ -100,7 +100,7 @@ export function primeWebAudio(): void {
   }
 }
 
-let currentWebVolume = 0.3;
+let currentWebVolume = 0.1;
 let isWebMuted = false;
 
 function syncBusGain(): void {

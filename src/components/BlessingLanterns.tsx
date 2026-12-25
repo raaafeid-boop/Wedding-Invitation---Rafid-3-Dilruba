@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Heart, Sparkles, X } from 'lucide-react';
+import { Check, Heart, Mic, Sparkles, X } from 'lucide-react';
 import { LANTERN_THEMES } from '../utils/lanternThemes';
 import { RealisticSkyLantern } from './RealisticSkyLantern';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { formatAudioDuration, isSafeVoiceNoteDataUrl } from '../utils/voiceNote';
 
 export interface FloatingBlessing {
   id: number;
@@ -12,6 +14,9 @@ export interface FloatingBlessing {
   colorIndex: number;
   heartCount: number;
   lastHeartAtMs: number;
+  audioData?: string;
+  audioDurationSec?: number;
+  audioMimeType?: string;
   enterDelayMs?: number;
 }
 
@@ -19,6 +24,8 @@ interface BlessingLanternsProps {
   items: FloatingBlessing[];
   visible?: boolean;
   lightsOff?: boolean;
+  likedDocIds?: Set<string>;
+  onCheckLiked?: (docId: string) => void;
   onTouchLantern?: () => void;
   onReactLantern?: (docId: string) => Promise<void>;
 }
@@ -153,6 +160,8 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
   items,
   visible = true,
   lightsOff = false,
+  likedDocIds,
+  onCheckLiked,
   onTouchLantern,
   onReactLantern,
 }) => {
@@ -168,6 +177,9 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
   const expandedItem = expandedDocId
     ? items.find((it) => it.docId === expandedDocId) ?? null
     : null;
+  const isExpandedLiked = Boolean(
+    expandedItem && likedDocIds?.has(expandedItem.docId)
+  );
 
   useEffect(() => {
     if (!visible) {
@@ -178,7 +190,10 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
   useEffect(() => {
     setReacting(false);
     setReactNotice(null);
-  }, [expandedDocId]);
+    if (expandedDocId && onCheckLiked) {
+      onCheckLiked(expandedDocId);
+    }
+  }, [expandedDocId, onCheckLiked]);
 
   useEffect(() => {
     if (!expandedItem) return;
@@ -658,7 +673,7 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
     : null;
 
   const handleReactClick = async () => {
-    if (!expandedItem || !onReactLantern || reacting) return;
+    if (!expandedItem || !onReactLantern || reacting || isExpandedLiked) return;
     setReacting(true);
     setReactNotice(null);
     try {
@@ -666,7 +681,9 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
       setReactNotice('Golden shimmer sent across everyone’s sky!');
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (code === 'blessing/already-liked') {
+        setReactNotice('You already sent a heart shimmer to this blessing.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setReactNotice('Sign-in was cancelled. Sign in with Google to send a heart shimmer.');
       } else if (code === 'auth/popup-blocked') {
         setReactNotice('Popup blocked by your browser. Please allow popups or sign in below first.');
@@ -798,13 +815,27 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
                       </span>
                     )}
                   </p>
-                  {(item.sender || item.heartCount > 0) && (
+                  {(item.sender || item.heartCount > 0 || isSafeVoiceNoteDataUrl(item.audioData)) && (
                     <p
-                      className={`mt-0.5 truncate font-sans text-[10px] font-medium transition-colors duration-700 tabular-nums ${
+                      className={`mt-0.5 flex items-center justify-center gap-1 truncate font-sans text-[10px] font-medium transition-colors duration-700 tabular-nums ${
                         lightsOff ? 'text-[#E4C7BA]' : 'text-[#7A545C]'
                       }`}
                     >
-                      {item.sender ? `— ${item.sender}` : ''}
+                      {isSafeVoiceNoteDataUrl(item.audioData) && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold ${
+                            lightsOff
+                              ? 'bg-[#F3D5A6]/20 text-[#FFE8BC]'
+                              : 'bg-[#F7E5D5] text-[#8B1E3F]'
+                          }`}
+                        >
+                          <Mic className="h-2.5 w-2.5" aria-hidden="true" />
+                          {typeof item.audioDurationSec === 'number'
+                            ? formatAudioDuration(item.audioDurationSec)
+                            : 'Voice'}
+                        </span>
+                      )}
+                      {item.sender ? <span className="truncate">— {item.sender}</span> : null}
                       {item.sender && item.heartCount > 0 ? ' · ' : ''}
                       {item.heartCount > 0 ? (
                         <span className={lightsOff ? 'text-[#FF9AB2]' : 'text-[#B92D49]'}>
@@ -889,6 +920,20 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
               </p>
             )}
 
+            {isSafeVoiceNoteDataUrl(expandedItem.audioData) && (
+              <div className="relative mt-4">
+                <VoiceNotePlayer
+                  src={expandedItem.audioData}
+                  durationSec={expandedItem.audioDurationSec}
+                  label={
+                    expandedItem.sender
+                      ? `Voice wish from ${expandedItem.sender}`
+                      : 'Voice wish'
+                  }
+                />
+              </div>
+            )}
+
             <div className="relative mt-5 flex flex-col items-center gap-3 border-t border-[#D8B48A]/45 pt-4">
               <p className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-[#8C646B] tabular-nums">
                 <Heart className="h-3.5 w-3.5 fill-[#C93B5B] text-[#C93B5B]" aria-hidden="true" />
@@ -901,13 +946,27 @@ export const BlessingLanterns: React.FC<BlessingLanternsProps> = React.memo(({
               {onReactLantern && (
                 <button
                   type="button"
-                  disabled={reacting}
+                  disabled={reacting || isExpandedLiked}
                   onClick={() => void handleReactClick()}
-                  className="inline-flex min-h-[44px] touch-manipulation cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#A6264B] via-[#B93259] to-[#C8783A] px-5 py-2.5 font-sans text-xs sm:text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(166,38,75,0.55)] transition-transform hover:scale-[1.02] active:scale-95 disabled:cursor-wait disabled:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F]"
+                  className={`inline-flex min-h-[44px] touch-manipulation items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-sans text-xs sm:text-sm font-semibold transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] ${
+                    isExpandedLiked
+                      ? 'cursor-default border border-[#D8B48A]/80 bg-[#FAF0E6] text-[#7A1C38]'
+                      : 'cursor-pointer bg-gradient-to-r from-[#A6264B] via-[#B93259] to-[#C8783A] text-white shadow-[0_10px_24px_-8px_rgba(166,38,75,0.55)] hover:scale-[1.02] active:scale-95 disabled:cursor-wait disabled:opacity-65'
+                  }`}
                 >
-                  <Sparkles className="h-4 w-4 text-[#FFE8B0]" aria-hidden="true" />
-                  <span>{reacting ? 'Sending Shimmer...' : 'Send Heart Shimmer'}</span>
-                  <Heart className="h-3.5 w-3.5 fill-white text-white" aria-hidden="true" />
+                  {isExpandedLiked ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#A6264B]" aria-hidden="true" />
+                      <span>Heart Shimmer Sent</span>
+                      <Heart className="h-3.5 w-3.5 fill-[#A6264B] text-[#A6264B]" aria-hidden="true" />
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4 text-[#FFE8B0]" aria-hidden="true" />
+                      <span>{reacting ? 'Sending Shimmer...' : 'Send Heart Shimmer'}</span>
+                      <Heart className="h-3.5 w-3.5 fill-white text-white" aria-hidden="true" />
+                    </>
+                  )}
                 </button>
               )}
 

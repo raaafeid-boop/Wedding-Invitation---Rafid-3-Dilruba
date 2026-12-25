@@ -41,9 +41,46 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of the most recent heart reaction triggering a shimmer across screens."
+        },
+        "audioData": {
+          "type": "string",
+          "description": "Optional compressed voice note audio base64 data URL (webm, mp4, ogg, or mpeg, max 240,000 chars).",
+          "minLength": 100,
+          "maxLength": 240000
+        },
+        "audioDurationSec": {
+          "type": "integer",
+          "description": "Optional voice note duration in whole seconds (1-60)."
+        },
+        "audioMimeType": {
+          "type": "string",
+          "description": "Optional normalized audio MIME type for the voice note.",
+          "minLength": 9,
+          "maxLength": 16,
+          "pattern": "^(audio/webm|audio/mp4|audio/ogg|audio/mpeg)$"
         }
       },
       "required": ["text", "sender", "colorIndex", "authorId", "createdAt"]
+    },
+    "BlessingLike": {
+      "title": "BlessingLike",
+      "description": "Atomic per-user heart like marker ensuring each verified guest can like a blessing only once.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified guest who liked the blessing.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the like was recorded."
+        }
+      },
+      "required": ["userId", "createdAt"]
     },
     "Guest": {
       "title": "Guest",
@@ -220,6 +257,24 @@
           "format": "date-time",
           "description": "Server timestamp when AI curation metadata was saved."
         },
+        "mediaType": {
+          "type": "string",
+          "description": "Optional media kind: image or video (videos store a compressed poster thumbnail in imageData and full file in Google Drive).",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^(image|video)$"
+        },
+        "videoDurationSec": {
+          "type": "integer",
+          "description": "Optional video duration in whole seconds (0-600)."
+        },
+        "videoMimeType": {
+          "type": "string",
+          "description": "Optional original video MIME type.",
+          "minLength": 9,
+          "maxLength": 24,
+          "pattern": "^(video/mp4|video/webm|video/quicktime|video/x-m4v|video/3gpp|video/ogg)$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -235,6 +290,12 @@
         "$ref": "#/entities/Blessing"
       },
       "description": "Publicly readable collection of wedding blessings and floating sky lanterns for Rafid and Dilruba (zero PII)."
+    },
+    "/blessings/{blessingId}/likes/{userId}": {
+      "schema": {
+        "$ref": "#/entities/BlessingLike"
+      },
+      "description": "Private per-user like record enforcing one heart shimmer per verified user per blessing."
     },
     "/guests/{guestId}": {
       "schema": {

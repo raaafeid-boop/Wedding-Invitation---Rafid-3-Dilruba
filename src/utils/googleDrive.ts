@@ -67,16 +67,22 @@ function extensionForMime(mimeType: string, originalFileName?: string): string {
   if (mimeType === 'image/heic' || mimeType === 'image/heif') return 'heic';
   if (mimeType === 'image/gif') return 'gif';
   if (mimeType === 'image/avif') return 'avif';
+  if (mimeType === 'video/mp4') return 'mp4';
+  if (mimeType === 'video/webm') return 'webm';
+  if (mimeType === 'video/quicktime') return 'mov';
+  if (mimeType === 'video/x-m4v') return 'm4v';
+  if (mimeType === 'video/3gpp') return '3gp';
+  if (mimeType === 'video/ogg') return 'ogv';
   if (originalFileName) {
     const dot = originalFileName.lastIndexOf('.');
     if (dot !== -1) {
       const ext = originalFileName.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'gif', 'avif', 'dng', 'tiff'].includes(ext)) {
+      if (['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'gif', 'avif', 'dng', 'tiff', 'mp4', 'webm', 'mov', 'm4v', '3gp', 'ogv'].includes(ext)) {
         return ext === 'jpeg' ? 'jpg' : ext;
       }
     }
   }
-  return 'jpg';
+  return mimeType.startsWith('video/') ? 'mp4' : 'jpg';
 }
 
 function normalizeViewUrl(fileId: string, apiWebViewLink?: string): string {
@@ -258,12 +264,19 @@ export async function uploadPhotoToGoogleDrive(
       ? { folderId: options.folderId, folderUrl: options.folderUrl }
       : await ensureReceptionDriveFolder(accessToken);
 
-  const mimeType = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+  const rawType = (blob.type || '').toLowerCase();
+  const mimeType =
+    rawType.startsWith('image/') || rawType.startsWith('video/')
+      ? rawType === 'video/mov'
+        ? 'video/quicktime'
+        : rawType
+      : 'image/jpeg';
+  const isVideo = mimeType.startsWith('video/');
   const ext = extensionForMime(mimeType, options.originalFileName);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const safeName = sanitizeFileSegment(options.uploaderName);
   const qualityTag = options.quality === 'original' ? 'original' : 'preview';
-  const fileName = `reception-${safeName}-${stamp}-${qualityTag}.${ext}`;
+  const fileName = `${isVideo ? 'reception-video' : 'reception'}-${safeName}-${stamp}-${qualityTag}.${ext}`;
 
   const metadata: Record<string, unknown> = {
     name: fileName,

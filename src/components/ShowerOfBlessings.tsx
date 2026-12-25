@@ -14,11 +14,15 @@ import {
   LogIn,
   LogOut,
   Mail,
+  Mic,
   PenLine,
   Phone,
+  RotateCcw,
   Send,
   Sparkles,
+  Square,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -44,6 +48,18 @@ import { isSafeStoredPhotoData } from '../utils/photoCompression';
 import { LEGACY_BLESSINGS } from '../data/legacyBlessings';
 import { primeWebAudio } from '../utils/sound';
 import { type SentBlessingReceipt } from '../utils/lanternThemes';
+import {
+  blobToNormalizedAudioDataUrl,
+  formatAudioDuration,
+  isSafeVoiceNoteDataUrl,
+  normalizeVoiceMimeType,
+  pickSupportedRecorderMimeType,
+  readAudioDurationFromBlob,
+  VOICE_NOTE_BITRATE_BPS,
+  VOICE_NOTE_MAX_RECORD_SEC,
+  type VoiceNoteDraft,
+} from '../utils/voiceNote';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 export interface SharedBlessing {
   id: string;
@@ -53,6 +69,9 @@ export interface SharedBlessing {
   createdAtMs: number;
   heartCount?: number;
   lastHeartAtMs?: number;
+  audioData?: string;
+  audioDurationSec?: number;
+  audioMimeType?: string;
 }
 
 export interface GuestRecord {
@@ -71,7 +90,12 @@ interface ShowerOfBlessingsProps {
   currentGuestProfile: GuestRecord | null;
   user: User | null;
   authReady: boolean;
-  onSendWish: (text: string, sender: string, phone?: string) => Promise<SentBlessingReceipt | void>;
+  onSendWish: (
+    text: string,
+    sender: string,
+    phone?: string,
+    voiceNote?: VoiceNoteDraft | null
+  ) => Promise<SentBlessingReceipt | void>;
   onPreviewKeepsake: (blessing: SentBlessingReceipt) => void;
   onLaunchSkyLantern: (blessing: SentBlessingReceipt) => void;
   onDeleteWish: (blessingId: string) => Promise<void>;
@@ -187,6 +211,268 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
   const [draftPresetText, setDraftPresetText] = useState('');
   const [confirmNameError, setConfirmNameError] = useState(false);
   const [confirmMessageError, setConfirmMessageError] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceNoteDraft | null>(null);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [processingVoice, setProcessingVoice] = useState(false);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = React.useRef<MediaStream | null>(null);
+  const voiceFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const recordedChunksRef = React.useRef<Blob[]>([]);
+  const recordTimerRef = React.useRef<number | null>(null);
+  const recordStartMsRef = React.useRef<number>(0);
+
+  const stopMediaTracks = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore unmount stop error
+        }
+      }
+      stopMediaTracks();
+    };
+  }, []);
+
+  const stopVoiceRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        stopMediaTracks();
+        setIsRecordingVoice(false);
+      }
+    } else {
+      stopMediaTracks();
+      setIsRecordingVoice(false);
+    }
+  };
+
+  const handleVoiceFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setVoiceError(null);
+    setProcessingVoice(true);
+    try {
+      const lowerName = file.name.toLowerCase();
+      const rawType = (file.type || '').toLowerCase();
+      const isAllowedType =
+        rawType.startsWith('audio/') ||
+        /\.(m4a|mp4|mp3|mpeg|webm|ogg|oga)$/.test(lowerName);
+      if (!isAllowedType) {
+        setVoiceError('Please choose an audio clip (MP3, M4A, WebM, or OGG).');
+        return;
+      }
+      const normalizedMime = normalizeVoiceMimeType(rawType || lowerName);
+      const audioData = await blobToNormalizedAudioDataUrl(file, normalizedMime);
+      const measuredSec = await readAudioDurationFromBlob(file);
+      setVoiceDraft({
+        audioData,
+        audioDurationSec: measuredSec,
+        audioMimeType: normalizedMime,
+        byteSize: file.size,
+      });
+    } catch (err) {
+      setVoiceError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not attach that audio clip. Please keep it short (under 180 KB).'
+      );
+    } finally {
+      setProcessingVoice(false);
+    }
+  };
+
+  const closeVoiceModal = () => {
+    if (isRecordingVoice) {
+      stopVoiceRecording();
+    } else {
+      stopMediaTracks();
+    }
+    setVoiceModalOpen(false);
+  };
+
+  const openVoiceModal = () => {
+    setVoiceError(null);
+    setStatusNote(null);
+    setVoiceModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!voiceModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !processingVoice) {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {
+            stopMediaTracks();
+            setIsRecordingVoice(false);
+          }
+        }
+        setVoiceModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [voiceModalOpen, processingVoice]);
+
+  const startVoiceRecording = async () => {
+    if (isRecordingVoice || processingVoice || submitting) return;
+    setVoiceError(null);
+    setStatusNote(null);
+
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setVoiceError('Microphone recording requires a secure HTTPS page. You can upload an audio clip instead.');
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setVoiceError('Live recording is unavailable in this browser. Try Safari/Chrome or upload a short audio clip.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      recordedChunksRef.current = [];
+      const supportedMime = pickSupportedRecorderMimeType();
+      const recorderOptions: MediaRecorderOptions = {
+        audioBitsPerSecond: VOICE_NOTE_BITRATE_BPS,
+      };
+      if (supportedMime) {
+        recorderOptions.mimeType = supportedMime;
+      }
+
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, recorderOptions);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
+
+      mediaRecorderRef.current = recorder;
+      recordStartMsRef.current = Date.now();
+      setRecordingSec(0);
+      setVoiceDraft(null);
+      setIsRecordingVoice(true);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          recordedChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const elapsedSec = Math.max(
+          1,
+          Math.round((Date.now() - recordStartMsRef.current) / 1000)
+        );
+        stopMediaTracks();
+        setIsRecordingVoice(false);
+        const chunks = recordedChunksRef.current;
+        recordedChunksRef.current = [];
+        if (chunks.length === 0) {
+          setVoiceError('No audio captured. Please try recording again.');
+          return;
+        }
+
+        setProcessingVoice(true);
+        try {
+          const normalizedMime = normalizeVoiceMimeType(recorder.mimeType || supportedMime);
+          const blob = new Blob(chunks, { type: normalizedMime });
+          const audioData = await blobToNormalizedAudioDataUrl(blob, normalizedMime);
+          const measuredSec = await readAudioDurationFromBlob(blob);
+          const finalDuration = Math.min(
+            VOICE_NOTE_MAX_RECORD_SEC,
+            Math.max(elapsedSec, measuredSec, 1)
+          );
+          setVoiceDraft({
+            audioData,
+            audioDurationSec: finalDuration,
+            audioMimeType: normalizedMime,
+            byteSize: blob.size,
+          });
+        } catch (err) {
+          setVoiceError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Could not save your voice note. Please try a shorter recording.'
+          );
+        } finally {
+          setProcessingVoice(false);
+        }
+      };
+
+      recorder.onerror = () => {
+        stopMediaTracks();
+        setIsRecordingVoice(false);
+        setVoiceError('Microphone recording stopped unexpectedly. Please try again.');
+      };
+
+      recorder.start(250);
+      recordTimerRef.current = window.setInterval(() => {
+        const sec = Math.floor((Date.now() - recordStartMsRef.current) / 1000);
+        setRecordingSec(Math.min(VOICE_NOTE_MAX_RECORD_SEC, sec));
+        if (sec >= VOICE_NOTE_MAX_RECORD_SEC) {
+          stopVoiceRecording();
+        }
+      }, 250);
+    } catch (err) {
+      stopMediaTracks();
+      setIsRecordingVoice(false);
+      const errName = (err as { name?: string })?.name ?? '';
+      const errMsg = (err as { message?: string })?.message?.toLowerCase() ?? '';
+
+      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setVoiceError('No microphone was found on this device. Connect a mic or upload an audio clip below.');
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setVoiceError('Your microphone is currently busy in another app or tab. Close it and tap Try Again.');
+      } else if (
+        errName === 'NotAllowedError' ||
+        errName === 'PermissionDeniedError' ||
+        errName === 'SecurityError' ||
+        errMsg.includes('policy') ||
+        errMsg.includes('permission')
+      ) {
+        setVoiceError(
+          inIframe
+            ? 'This embedded preview blocks the microphone so it does not ask for permission on Part 1. On the live wedding site, clicking Allow Microphone & Record prompts right here in place — or tap Upload Audio below to attach a voice clip now.'
+            : 'Microphone permission is blocked. Click the lock / site-settings icon in your browser address bar, set Microphone to Allow, then tap Try Again below (or upload an audio clip).'
+        );
+      } else {
+        setVoiceError(
+          'Could not start microphone recording right now. Tap Try Again or upload a short audio clip below.'
+        );
+      }
+    }
+  };
 
   useEffect(() => {
     setAlbumUrlDraft(sharedAlbumUrl);
@@ -438,8 +724,12 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     setShowRedirectOption(!inIframe && isMobile);
   };
 
-  const submitWish = async (rawText: string, clearInput = false): Promise<boolean> => {
-    if (submitting || signingIn) return false;
+  const submitWish = async (
+    rawText: string,
+    clearInput = false,
+    attachedVoice?: VoiceNoteDraft | null
+  ): Promise<boolean> => {
+    if (submitting || signingIn || isRecordingVoice || processingVoice) return false;
 
     const cleanSender = senderName.trim().slice(0, BLESSING_MAX_SENDER_LENGTH);
     if (!cleanSender) {
@@ -451,7 +741,9 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
       return false;
     }
 
-    const cleanText = rawText.trim().slice(0, BLESSING_MAX_TEXT_LENGTH);
+    const effectiveText =
+      rawText.trim() || (attachedVoice ? 'Voice wish for Rafid & Dilruba' : '');
+    const cleanText = effectiveText.slice(0, BLESSING_MAX_TEXT_LENGTH);
     if (!cleanText) return false;
 
     const cleanPhone = phoneNumber.trim().slice(0, GUEST_MAX_PHONE_LENGTH);
@@ -472,11 +764,13 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
     setShowRedirectOption(false);
 
     try {
-      const receipt = await onSendWish(cleanText, cleanSender, cleanPhone);
+      const receipt = await onSendWish(cleanText, cleanSender, cleanPhone, attachedVoice);
       // Always clear sender name after posting so each blessing requires entering a name manually
       setSenderName('');
       if (clearInput) {
         setWishText('');
+        setVoiceDraft(null);
+        setVoiceError(null);
       }
       if (receipt) {
         setLastSentBlessing(receipt);
@@ -521,7 +815,7 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void submitWish(wishText, true);
+    void submitWish(wishText, true, voiceDraft);
   };
 
   const handleSignInClick = async () => {
@@ -740,11 +1034,15 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
-                  void submitWish(wishText, true);
+                  void submitWish(wishText, true, voiceDraft);
                 }
               }}
               maxLength={BLESSING_MAX_TEXT_LENGTH}
-              placeholder="Write a warm wish..."
+              placeholder={
+                voiceDraft
+                  ? 'Add a short written note (optional)...'
+                  : 'Write a warm wish...'
+              }
               aria-label="Write a warm wish for Rafid and Dilruba"
               className="min-h-[58px] w-full resize-none rounded-xl border border-[#D8B48A]/60 bg-white/90 px-3.5 py-2.5 pb-5 text-base sm:text-sm text-[#3C262B] placeholder:text-[#9D7F84] focus:border-[#8B1E3F] focus:outline-none"
             />
@@ -757,12 +1055,150 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
           <button
             type="submit"
             tabIndex={isInteractive ? 0 : -1}
-            disabled={!wishText.trim() || submitting}
+            disabled={(!wishText.trim() && !voiceDraft) || submitting || isRecordingVoice || processingVoice}
             className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-5 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs transition-transform duration-150 hover:scale-[1.02] active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8B1E3F] whitespace-nowrap shrink-0"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{submitting ? 'Sending...' : 'Send'}</span>
+            <span>
+              {submitting
+                ? 'Sending...'
+                : voiceDraft && !wishText.trim()
+                ? 'Send Voice Wish'
+                : 'Send'}
+            </span>
           </button>
+        </div>
+
+        {/* Guest Voice Note Recorder */}
+        <input
+          ref={voiceFileInputRef}
+          type="file"
+          accept="audio/*"
+          onChange={(e) => void handleVoiceFileSelected(e)}
+          className="hidden"
+          aria-hidden="true"
+          tabIndex={-1}
+        />
+        <div className="rounded-xl border border-[#D8B48A]/55 bg-[#FFF9F3]/85 px-3 py-2.5">
+          {!isRecordingVoice && !voiceDraft && !processingVoice && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-left">
+                <Mic className="h-4 w-4 shrink-0 text-[#A6264B]" aria-hidden="true" />
+                <div>
+                  <p className="font-sans text-xs font-semibold text-[#692238]">
+                    Leave a Voice Wish (optional)
+                  </p>
+                  <p className="font-sans text-[11px] text-[#7E5D63]">
+                    Record up to {VOICE_NOTE_MAX_RECORD_SEC}s or upload a short voice clip
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  tabIndex={isInteractive ? 0 : -1}
+                  disabled={submitting}
+                  onClick={openVoiceModal}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full border border-[#A6264B]/35 bg-white px-3.5 py-1.5 font-sans text-xs font-semibold text-[#7A1C38] shadow-2xs transition-colors hover:border-[#8B1E3F] hover:bg-[#FAF0E6] disabled:opacity-50"
+                >
+                  <Mic className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                  <span>Record</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={isInteractive ? 0 : -1}
+                  disabled={submitting}
+                  onClick={() => voiceFileInputRef.current?.click()}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full border border-[#D8B48A]/75 bg-white/90 px-3 py-1.5 font-sans text-xs font-medium text-[#6B3B45] shadow-2xs transition-colors hover:border-[#A6264B]/45 hover:bg-[#FAF0E6] disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                  <span>Upload</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isRecordingVoice && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 animate-pulse rounded-full bg-[#C92A47] shadow-[0_0_10px_rgba(201,42,71,0.75)]"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 font-sans text-xs font-semibold text-[#7A1C38]">
+                    <span>Recording voice wish...</span>
+                    <span className="tabular-nums">
+                      {formatAudioDuration(recordingSec)} / {formatAudioDuration(VOICE_NOTE_MAX_RECORD_SEC)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E8CEB8]">
+                    <div
+                      style={{
+                        width: `${Math.min(100, (recordingSec / VOICE_NOTE_MAX_RECORD_SEC) * 100)}%`,
+                      }}
+                      className="h-full rounded-full bg-gradient-to-r from-[#A6264B] to-[#C8783A] transition-all duration-200"
+                    />
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                tabIndex={isInteractive ? 0 : -1}
+                onClick={stopVoiceRecording}
+                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-full bg-[#8B1E3F] px-3.5 py-1.5 font-sans text-xs font-semibold text-white shadow-xs hover:bg-[#731833]"
+              >
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                <span>Stop &amp; Preview</span>
+              </button>
+            </div>
+          )}
+
+          {processingVoice && (
+            <p className="py-1 text-center font-sans text-xs font-medium text-[#7A1C38]">
+              Preparing your voice note...
+            </p>
+          )}
+
+          {voiceDraft && !isRecordingVoice && (
+            <div className="space-y-2">
+              <VoiceNotePlayer
+                src={voiceDraft.audioData}
+                durationSec={voiceDraft.audioDurationSec}
+                variant="compact"
+                label="Preview your voice wish"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={openVoiceModal}
+                  className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg border border-[#D8B48A]/70 bg-white px-2.5 py-1 font-sans text-[11px] font-medium text-[#7A1C38] hover:bg-[#FAF0E6] disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>Re-record</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setVoiceDraft(null);
+                    setVoiceError(null);
+                  }}
+                  className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg border border-[#D8B48A]/70 bg-white px-2.5 py-1 font-sans text-[11px] font-medium text-[#A6264B] hover:bg-[#FFF1F3] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Remove</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {voiceError && !voiceModalOpen && (
+            <p role="alert" className="mt-1.5 font-sans text-[11px] font-medium text-[#A6264B]">
+              {voiceError}
+            </p>
+          )}
         </div>
       </form>
 
@@ -1520,6 +1956,14 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                       className="flex items-center justify-between gap-3 py-2 text-xs"
                     >
                       <p className="min-w-0 flex-1 text-[#4E3439]">
+                        {isSafeVoiceNoteDataUrl(item.audioData) && (
+                          <span className="mr-1.5 inline-flex items-center gap-0.5 rounded-full bg-[#F7E5D5] px-1.5 py-0.5 align-middle font-sans text-[10px] font-semibold text-[#8B1E3F]">
+                            <Mic className="h-2.5 w-2.5" aria-hidden="true" />
+                            {typeof item.audioDurationSec === 'number'
+                              ? formatAudioDuration(item.audioDurationSec)
+                              : 'Voice'}
+                          </span>
+                        )}
                         <span className="font-serif text-sm font-medium text-[#7A1C38] break-words">
                           &ldquo;{item.text}&rdquo;
                         </span>
@@ -1745,6 +2189,173 @@ export const ShowerOfBlessings: React.FC<ShowerOfBlessingsProps> = ({
                 </button>
               </div>
             </form>
+          </div>,
+          document.body
+        )}
+
+      {/* In-App Microphone Permission & Voice Wish Recorder Popup (no new tab redirect) */}
+      {voiceModalOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Record a voice wish"
+            onClick={() => {
+              if (!processingVoice) {
+                closeVoiceModal();
+              }
+            }}
+            className="fixed inset-0 z-[105] flex items-center justify-center bg-[#1E0C16]/75 p-4 backdrop-blur-xs select-none"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-md rounded-3xl border border-[#D8B48A]/80 bg-gradient-to-b from-[#FFFDF9] via-[#FDF5ED] to-[#F8E7DF] p-5 sm:p-6 text-center shadow-[0_28px_70px_-14px_rgba(32,10,20,0.62)]"
+            >
+              <button
+                type="button"
+                disabled={processingVoice}
+                onClick={closeVoiceModal}
+                aria-label="Close voice recorder"
+                className="absolute right-3.5 top-3.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#D8B48A]/65 bg-white/95 text-[#7A1C38] hover:bg-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <div
+                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full ${
+                  isRecordingVoice
+                    ? 'bg-[#FFE5EB] text-[#C92A47] ring-4 ring-[#C92A47]/20'
+                    : 'bg-[#FAF0E6] text-[#A6264B]'
+                }`}
+              >
+                <Mic
+                  className={`h-6 w-6 ${isRecordingVoice ? 'animate-pulse' : ''}`}
+                  aria-hidden="true"
+                />
+              </div>
+
+              <h4 className="mt-3 font-serif text-2xl font-semibold text-[#7A1C38]">
+                {isRecordingVoice
+                  ? 'Recording Voice Wish'
+                  : voiceDraft
+                  ? 'Preview Your Voice Wish'
+                  : 'Allow Microphone Access'}
+              </h4>
+
+              {!isRecordingVoice && !voiceDraft && !processingVoice && (
+                <>
+                  <p className="mt-1.5 font-sans text-xs sm:text-sm leading-relaxed text-[#5D4247]">
+                    Grant microphone access when prompted so you can record a personal voice wish for Rafid &amp; Dilruba (up to {VOICE_NOTE_MAX_RECORD_SEC} seconds).
+                  </p>
+                  <p className="mt-1 font-sans text-[11px] text-[#8C646B]">
+                    Your microphone is only used while recording and stops automatically when finished.
+                  </p>
+                </>
+              )}
+
+              {isRecordingVoice && (
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex items-center justify-between font-sans text-xs font-semibold text-[#7A1C38]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#C92A47]" aria-hidden="true" />
+                      <span>Listening...</span>
+                    </span>
+                    <span className="tabular-nums">
+                      {formatAudioDuration(recordingSec)} / {formatAudioDuration(VOICE_NOTE_MAX_RECORD_SEC)}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#E8CEB8]">
+                    <div
+                      style={{
+                        width: `${Math.min(100, (recordingSec / VOICE_NOTE_MAX_RECORD_SEC) * 100)}%`,
+                      }}
+                      className="h-full rounded-full bg-gradient-to-r from-[#A6264B] to-[#C8783A] transition-all duration-200"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {processingVoice && (
+                <p className="mt-4 font-sans text-xs font-medium text-[#7A1C38]">
+                  Preparing your voice note...
+                </p>
+              )}
+
+              {voiceDraft && !isRecordingVoice && !processingVoice && (
+                <div className="mt-4">
+                  <VoiceNotePlayer
+                    src={voiceDraft.audioData}
+                    durationSec={voiceDraft.audioDurationSec}
+                    variant="light"
+                    label="Your voice wish"
+                  />
+                </div>
+              )}
+
+              {voiceError && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded-xl border border-[#C92A47]/25 bg-[#FFF3F5] px-3 py-2 font-sans text-xs leading-relaxed text-[#9C1F3E]"
+                >
+                  {voiceError}
+                </p>
+              )}
+
+              <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+                {!isRecordingVoice && !voiceDraft && !processingVoice && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceRecording()}
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2.5 font-sans text-xs sm:text-sm font-semibold text-white shadow-xs transition-transform hover:scale-[1.01] active:scale-95"
+                    >
+                      <Mic className="h-4 w-4 text-[#FFE8B0]" aria-hidden="true" />
+                      <span>{voiceError ? 'Try Again' : 'Allow Microphone & Record'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => voiceFileInputRef.current?.click()}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-4 py-2.5 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#A6264B]" aria-hidden="true" />
+                      <span>Upload Audio</span>
+                    </button>
+                  </>
+                )}
+
+                {isRecordingVoice && (
+                  <button
+                    type="button"
+                    onClick={stopVoiceRecording}
+                    className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#8B1E3F] px-4 py-2.5 font-sans text-sm font-semibold text-white shadow-xs hover:bg-[#731833]"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Stop &amp; Preview</span>
+                  </button>
+                )}
+
+                {voiceDraft && !isRecordingVoice && !processingVoice && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceRecording()}
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#D8B48A]/75 bg-white px-4 py-2.5 font-sans text-xs sm:text-sm font-medium text-[#7A1C38] hover:bg-[#FAF0E6]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Re-record</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceModalOpen(false)}
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#8B1E3F] to-[#A6264B] px-4 py-2.5 font-sans text-xs sm:text-sm font-semibold text-white shadow-xs hover:scale-[1.01]"
+                    >
+                      <Check className="h-4 w-4 text-[#FFE8B0]" aria-hidden="true" />
+                      <span>Use Voice Wish</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
           </div>,
           document.body
         )}
